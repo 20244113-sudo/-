@@ -1,0 +1,3540 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>APEX CRASH: 멀티클래스 레이싱</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Noto+Sans+KR:wght@400;700;900&display=swap');
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body, html {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #090d16; color: #f8fafc;
+    font-family: 'Noto Sans KR', sans-serif;
+  }
+  .font-racing { font-family: 'Black Han Sans', 'Noto Sans KR', sans-serif; letter-spacing: 0.04em; }
+  canvas#gameCanvas { display: block; width: 100%; height: 100%; position: fixed; inset: 0; z-index: 0; }
+  .glass { background: rgba(15, 23, 42, 0.82); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.12); }
+  .glass-light { background: rgba(30, 41, 59, 0.75); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.15); }
+  .btn-racing {
+    background: linear-gradient(135deg, #ef4444 0%, #f97316 100%);
+    box-shadow: 0 4px 15px rgba(239, 68, 68, 0.45);
+    transition: transform 0.12s, box-shadow 0.12s;
+  }
+  .btn-racing:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(249, 115, 22, 0.6); }
+  .btn-racing:active { transform: translateY(1px); }
+  .btn-blue {
+    background: linear-gradient(135deg, #2563eb 0%, #06b6d4 100%);
+    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);
+    transition: transform 0.12s;
+  }
+  .btn-blue:hover { transform: translateY(-2px); }
+  .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scrollbar-thin::-webkit-scrollbar-track { background: rgba(15,23,42,0.5); }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.4); border-radius: 3px; }
+  @keyframes pulseRed { 0%,100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.7); } 50% { box-shadow: 0 0 25px 6px rgba(239,68,68,0.9); } }
+  .explosion-timer { animation: pulseRed 0.8s infinite; }
+  @keyframes blinkAmber { 0%,100% { opacity: 1; color: #f59e0b; text-shadow: 0 0 10px #f59e0b; } 50% { opacity: 0.2; } }
+  .blinker-on { animation: blinkAmber 0.55s infinite; }
+  #cockpitOverlay { pointer-events: none; }
+  .pedal-box { transition: transform 0.06s ease-out, background-color 0.06s; }
+  .pedal-pressed { transform: translateY(14px) scale(0.92); background: #f97316 !important; border-color: #fde047 !important; }
+</style>
+</head>
+<body>
+
+<!-- 3D WebGL Canvas -->
+<canvas id="gameCanvas"></canvas>
+
+<!-- Toast Notification Container (Small corner, single-slot, non-intrusive) -->
+<div id="toastContainer" class="fixed top-16 left-3 z-50 flex flex-col items-start gap-1 pointer-events-none max-w-xs"></div>
+
+<!-- ==================== SCREEN 1: START SCREEN ==================== -->
+<div id="screenStart" class="fixed inset-0 z-40 flex flex-col items-center justify-center p-4 bg-gradient-to-br from-slate-950/90 via-slate-900/80 to-red-950/85">
+  <div class="glass rounded-3xl p-8 md:p-10 max-w-lg w-full text-center shadow-2xl border-t-4 border-red-500">
+    <div class="inline-block px-3 py-1 rounded-full bg-red-500/20 border border-red-400/40 text-red-300 text-xs font-bold mb-3">
+      36대 멀티클래스 · BeamNG 파손 물리엔진 · 108대 실명 차량
+    </div>
+    <h1 class="font-racing text-4xl md:text-5xl text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 via-orange-500 to-red-500 drop-shadow mb-2">
+      APEX CRASH
+    </h1>
+    <p class="text-slate-300 text-sm md:text-base mb-7">
+      르망 24시 · F1 · 나스카 · 하이퍼카 · GT · 랠리카 총출동!
+    </p>
+    <div class="text-left mb-5">
+      <label class="block text-xs font-bold text-slate-400 mb-1.5 ml-1">드라이버 닉네임</label>
+      <input id="inputNickname" type="text" maxlength="16" placeholder="닉네임을 입력하세요"
+        class="w-full px-4 py-3.5 rounded-xl bg-slate-900/90 border-2 border-slate-700 focus:border-orange-500 outline-none text-white font-bold text-lg transition" />
+    </div>
+    <button id="btnStartGame" class="btn-racing w-full py-4 rounded-xl font-racing text-2xl text-white tracking-wider">
+      게임 시작 🏁
+    </button>
+    <div class="mt-5 grid grid-cols-3 gap-2 text-[11px] text-slate-400">
+      <div class="bg-slate-800/60 rounded-lg p-2">🚗 108대 실명 차량</div>
+      <div class="bg-slate-800/60 rounded-lg p-2">💥 파츠 분리 물리</div>
+      <div class="bg-slate-800/60 rounded-lg p-2">👥 2인 화면분할</div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== SCREEN 2: MAIN LOBBY ==================== -->
+<div id="screenLobby" class="hidden fixed inset-0 z-30 flex flex-col justify-between p-3 md:p-5 bg-slate-950/70 backdrop-blur-sm overflow-y-auto">
+  <!-- Top Bar -->
+  <div class="flex flex-wrap items-center justify-between gap-2 glass rounded-2xl px-4 py-3">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-red-500 to-orange-500 flex items-center justify-center font-racing text-xl shadow">🏎️</div>
+      <div>
+        <div class="font-racing text-lg md:text-xl text-white leading-tight">APEX CRASH</div>
+        <div class="text-xs text-slate-300">드라이버: <span id="lobbyNick" class="font-bold text-yellow-400">레이서</span></div>
+      </div>
+    </div>
+    <div class="flex items-center gap-2 md:gap-3">
+      <div class="bg-slate-900/90 border border-yellow-500/40 rounded-xl px-3.5 py-1.5 flex items-center gap-1.5">
+        <span class="text-yellow-400 text-sm">🪙</span>
+        <span id="lobbyPoints" class="font-black text-yellow-300 text-base md:text-lg">5,000</span>
+        <span class="text-xs text-yellow-500 font-bold">PT</span>
+      </div>
+      <button onclick="openSettingsModal()" class="glass-light hover:bg-slate-700 px-3 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 transition">
+        ⚙️ <span class="hidden sm:inline">설정</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Center: Play Mode Selection -->
+  <div class="my-auto py-4 max-w-6xl w-full mx-auto">
+    <div class="flex items-center justify-between mb-3 px-1">
+      <h2 class="font-racing text-xl md:text-2xl text-white">플레이 모드 선택</h2>
+      <span class="text-xs text-slate-300 bg-slate-800/80 px-3 py-1 rounded-full">보유 차량: <b id="lobbyOwnedCount" class="text-cyan-400">2</b> / 108대</span>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+      <!-- Mode 1: Race -->
+      <button onclick="selectPlayMode('race')" class="group text-left glass hover:border-red-500 rounded-2xl p-5 transition transform hover:-translate-y-1 relative overflow-hidden">
+        <div class="absolute -right-4 -top-4 text-7xl opacity-15 group-hover:scale-110 transition">🏁</div>
+        <span class="inline-block px-2.5 py-0.5 rounded-md bg-red-500/20 text-red-300 text-xs font-bold mb-2">메인 모드</span>
+        <h3 class="font-racing text-2xl text-white mb-1">경주 모드</h3>
+        <p class="text-xs text-slate-300 leading-relaxed">36대 멀티클래스 대혼전! 1등 골인 후 2분 미완주 시 폭발! 순위별 포인트 보상.</p>
+      </button>
+      <!-- Mode 2: Free Map -->
+      <button onclick="selectPlayMode('free')" class="group text-left glass hover:border-orange-400 rounded-2xl p-5 transition transform hover:-translate-y-1 relative overflow-hidden">
+        <div class="absolute -right-4 -top-4 text-7xl opacity-15 group-hover:scale-110 transition">💥</div>
+        <span class="inline-block px-2.5 py-0.5 rounded-md bg-orange-500/20 text-orange-300 text-xs font-bold mb-2">물리 테스트</span>
+        <h3 class="font-racing text-2xl text-white mb-1">프리맵</h3>
+        <p class="text-xs text-slate-300 leading-relaxed">점프대, 충돌 테스트 벽, 슬라럼, 더미 차량으로 BeamNG 파츠 분리를 자유롭게 테스트!</p>
+      </button>
+      <!-- Mode 3: City Map -->
+      <button onclick="selectPlayMode('city')" class="group text-left glass hover:border-cyan-400 rounded-2xl p-5 transition transform hover:-translate-y-1 relative overflow-hidden">
+        <div class="absolute -right-4 -top-4 text-7xl opacity-15 group-hover:scale-110 transition">🏙️</div>
+        <span class="inline-block px-2.5 py-0.5 rounded-md bg-cyan-500/20 text-cyan-300 text-xs font-bold mb-2">자유 주행</span>
+        <h3 class="font-racing text-2xl text-white mb-1">도시맵</h3>
+        <p class="text-xs text-slate-300 leading-relaxed">빌딩 숲과 도로, 가로등, 일반 주행 차량이 가득한 도심 속 자유 드라이브!</p>
+      </button>
+      <!-- Mode 4: 2P Split Screen -->
+      <button onclick="selectPlayMode('split2p')" class="group text-left glass hover:border-purple-400 rounded-2xl p-5 transition transform hover:-translate-y-1 relative overflow-hidden">
+        <div class="absolute -right-4 -top-4 text-7xl opacity-15 group-hover:scale-110 transition">👥</div>
+        <span class="inline-block px-2.5 py-0.5 rounded-md bg-purple-500/20 text-purple-300 text-xs font-bold mb-2">로컬 멀티</span>
+        <h3 class="font-racing text-2xl text-white mb-1">2인 멀티플레이</h3>
+        <p class="text-xs text-slate-300 leading-relaxed">화면 분할 대결! 왼쪽(WASD) vs 오른쪽(방향키) 친구와 함께 36대 레이스!</p>
+      </button>
+    </div>
+  </div>
+
+  <!-- Bottom Navigation Bar (Right below Play Mode Selection) -->
+  <div class="max-w-6xl w-full mx-auto grid grid-cols-2 md:grid-cols-4 gap-2.5 md:gap-3">
+    <button onclick="openShopModal('cars')" class="glass-light hover:bg-red-600/30 hover:border-red-400 rounded-2xl p-3.5 flex items-center justify-center gap-2.5 transition">
+      <span class="text-2xl">🏪</span>
+      <div class="text-left">
+        <div class="font-bold text-sm md:text-base text-white">자동차 상점</div>
+        <div class="text-[11px] text-slate-300">108대 차량 · 페인트 도색</div>
+      </div>
+    </button>
+    <button onclick="openPartsModal()" class="glass-light hover:bg-orange-600/30 hover:border-orange-400 rounded-2xl p-3.5 flex items-center justify-center gap-2.5 transition">
+      <span class="text-2xl">🔧</span>
+      <div class="text-left">
+        <div class="font-bold text-sm md:text-base text-white">업그레이드 파츠 상점</div>
+        <div class="text-[11px] text-slate-300">엔진 · 터보 · 롤케이지</div>
+      </div>
+    </button>
+    <button onclick="openGarageModal()" class="glass-light hover:bg-cyan-600/30 hover:border-cyan-400 rounded-2xl p-3.5 flex items-center justify-center gap-2.5 transition">
+      <span class="text-2xl">🚘</span>
+      <div class="text-left">
+        <div class="font-bold text-sm md:text-base text-white">내 자동차</div>
+        <div class="text-[11px] text-slate-300">파츠 장착 · 도색 적용</div>
+      </div>
+    </button>
+    <button onclick="openQuestModal()" class="glass-light hover:bg-yellow-600/30 hover:border-yellow-400 rounded-2xl p-3.5 flex items-center justify-center gap-2.5 transition relative">
+      <span class="text-2xl">🏆</span>
+      <div class="text-left">
+        <div class="font-bold text-sm md:text-base text-white">퀘스트 상점</div>
+        <div class="text-[11px] text-slate-300">일일 보상 · 미션 보상</div>
+      </div>
+      <span id="questBadge" class="hidden absolute -top-1.5 -right-1.5 bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow">NEW</span>
+    </button>
+  </div>
+</div>
+
+<!-- ==================== SCREEN 3: CAR & SETUP SELECTION ==================== -->
+<div id="screenSetup" class="hidden fixed inset-0 z-30 flex flex-col p-3 md:p-5 bg-slate-950/85 backdrop-blur-md">
+  <div class="max-w-6xl w-full mx-auto flex flex-col h-full gap-3">
+    <!-- Header -->
+    <div class="flex items-center justify-between glass rounded-2xl px-4 py-3">
+      <div class="flex items-center gap-3">
+        <button onclick="showLobby()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold">← 뒤로</button>
+        <div>
+          <h2 id="setupModeTitle" class="font-racing text-xl md:text-2xl text-white">경주 모드 설정</h2>
+          <p class="text-xs text-slate-400">보유한 차량(또는 무료체험 차량)과 타이어를 선택하세요</p>
+        </div>
+      </div>
+      <button onclick="start3DGame()" class="btn-racing px-6 py-2.5 rounded-xl font-racing text-xl text-white">출발! 🏁</button>
+    </div>
+
+    <!-- Main Setup Content -->
+    <div class="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-3 overflow-hidden">
+      <!-- Left 2 cols: Owned Cars Grid -->
+      <div class="lg:col-span-2 glass rounded-2xl p-4 flex flex-col overflow-hidden">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="font-bold text-sm text-cyan-300">내 보유 차량 선택 <span id="setupTrialNote" class="text-yellow-400 text-xs"></span></h3>
+          <span class="text-xs text-slate-400">선택된 차: <b id="setupSelectedCarName" class="text-white">-</b></span>
+        </div>
+        <div id="setupCarList" class="flex-1 overflow-y-auto scrollbar-thin grid grid-cols-1 sm:grid-cols-2 gap-2.5 pr-1"></div>
+      </div>
+
+      <!-- Right col: Map, Random Weather & Tire Selection -->
+      <div class="glass rounded-2xl p-4 flex flex-col gap-3 overflow-y-auto scrollbar-thin">
+        <!-- Map Select (only for race / split2p) -->
+        <div id="setupMapSection">
+          <h3 class="font-bold text-sm text-orange-300 mb-2">🗺️ 경기장 맵 선택</h3>
+          <div class="grid grid-cols-1 gap-2" id="setupMapButtons"></div>
+        </div>
+
+        <!-- Random Weather -->
+        <div class="bg-slate-900/80 border border-slate-700 rounded-xl p-3">
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-xs font-bold text-slate-400">🌤️ 오늘의 랜덤 날씨</span>
+            <button onclick="rollRandomWeather()" class="text-[11px] text-cyan-400 hover:underline">다시 뽑기</button>
+          </div>
+          <div id="setupWeatherDisplay" class="text-lg font-black text-white">☀️ 맑음</div>
+          <div id="setupWeatherHint" class="text-xs text-slate-300 mt-0.5">노면이 건조하여 슬릭 타이어가 가장 빠릅니다.</div>
+        </div>
+
+        <!-- Tire Selection -->
+        <div>
+          <h3 class="font-bold text-sm text-yellow-300 mb-2">🛞 타이어 선택</h3>
+          <div class="grid grid-cols-1 gap-2" id="setupTireButtons"></div>
+        </div>
+
+        <!-- Dynamic Difficulty Info -->
+        <div class="mt-auto bg-red-950/40 border border-red-500/30 rounded-xl p-3 text-xs text-slate-300">
+          <div class="font-bold text-red-300 mb-0.5">⚡ 동적 난이도 시스템</div>
+          선택한 차량의 성능이 높을수록 AI 라이벌들도 더 빠르고 강력한 차량으로 출전합니다!
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODALS (CAR SHOP, PARTS, GARAGE, QUESTS, SETTINGS) ==================== -->
+<div id="modalBackdrop" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2 md:p-5">
+  <div id="modalContent" class="glass rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl"></div>
+</div>
+
+<!-- ==================== IN-GAME HUD ==================== -->
+<div id="gameHUD" class="hidden fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-2 md:p-3">
+  <!-- TOP HUD BAR: 메뉴, 나가기, 순위, 맵 -->
+  <div class="flex items-start justify-between gap-2">
+    <!-- Left: Menu & Exit -->
+    <div class="flex flex-wrap items-center gap-2 pointer-events-auto">
+      <button onclick="togglePauseMenu()" class="glass-light hover:bg-slate-700 px-3.5 py-2 rounded-xl text-xs md:text-sm font-bold text-white shadow">
+        ☰ 메뉴
+      </button>
+      <button onclick="exitToLobby()" class="bg-red-600/90 hover:bg-red-500 px-3.5 py-2 rounded-xl text-xs md:text-sm font-bold text-white shadow">
+        🚪 나가기
+      </button>
+      <button onclick="cycleCamera()" class="glass-light hover:bg-slate-700 px-3 py-2 rounded-xl text-xs font-bold text-cyan-300">
+        📷 시점(V)
+      </button>
+      <!-- 10-Second Defense Mode Compact Badge -->
+      <div id="hudDefenseBadge" class="hidden bg-cyan-950/80 border border-cyan-400/70 text-cyan-200 px-3 py-1.5 rounded-xl text-xs font-black shadow flex items-center gap-1.5">
+        <span>🛡️ 방어모드</span>
+        <span id="hudDefenseSec" class="font-mono text-cyan-300">10s</span>
+      </div>
+    </div>
+
+    <!-- Center: Rank, Lap, Time, Penalty, 2-Min Explosion Timer -->
+    <div class="flex flex-col items-center gap-1.5">
+      <div class="glass rounded-2xl px-4 py-1.5 flex items-center gap-3 md:gap-4 text-center shadow-lg">
+        <div id="hudRankBox">
+          <div class="text-[10px] text-slate-400 font-bold">순위</div>
+          <div class="font-racing text-xl md:text-2xl text-yellow-400"><span id="hudRank">1</span><span class="text-xs text-slate-400">/36</span></div>
+        </div>
+        <div id="hudLapBox">
+          <div class="text-[10px] text-slate-400 font-bold">랩</div>
+          <div class="font-racing text-lg md:text-xl text-white"><span id="hudLap">1</span>/3</div>
+        </div>
+        <div>
+          <div class="text-[10px] text-slate-400 font-bold">기록</div>
+          <div id="hudTime" class="font-mono font-bold text-sm md:text-base text-cyan-300">00:00.0</div>
+        </div>
+        <div id="hudPenaltyBox" class="hidden">
+          <div class="text-[10px] text-red-400 font-bold">이탈 페널티</div>
+          <div id="hudPenalty" class="font-mono font-bold text-sm text-red-400">+0.0s</div>
+        </div>
+      </div>
+
+      <!-- 2-Minute Explosion Countdown -->
+      <div id="hudExplosionTimer" class="hidden explosion-timer bg-red-700/95 border-2 border-yellow-400 text-white px-4 py-1.5 rounded-xl font-black text-sm md:text-base">
+        💣 1등 골인! 미완주 폭발까지: <span id="hudExplosionSec" class="text-yellow-300 font-mono text-lg">02:00</span>
+      </div>
+    </div>
+
+    <!-- Right: Live Minimap -->
+    <div class="glass rounded-2xl p-1.5 shadow-lg">
+      <div class="text-[10px] text-center text-slate-300 font-bold mb-0.5">🗺️ 맵</div>
+      <canvas id="minimapCanvas" width="120" height="120" class="rounded-xl bg-slate-900/90 block"></canvas>
+    </div>
+  </div>
+
+  <!-- REALISTIC COCKPIT INTERIOR OVERLAY (Shown in 1st-Person Interior Cam) -->
+  <div id="cockpitOverlay" class="hidden fixed inset-0 z-10 flex flex-col justify-end items-center pb-2">
+    <div class="fixed top-0 left-0 right-0 h-5 bg-slate-950/90 border-b border-slate-800"></div>
+    <div class="w-full max-w-3xl mx-auto px-4 flex items-end justify-between gap-4">
+      <!-- Left: Steering Wheel SVG -->
+      <div class="relative w-40 h-40 md:w-56 md:h-56 flex items-center justify-center">
+        <svg id="cockpitWheelSvg" viewBox="0 0 200 200" class="w-full h-full drop-shadow-2xl">
+          <circle cx="100" cy="100" r="85" fill="none" stroke="#1e293b" stroke-width="18"/>
+          <circle cx="100" cy="100" r="85" fill="none" stroke="#334155" stroke-width="4" stroke-dasharray="12 6"/>
+          <rect x="92" y="10" width="16" height="14" rx="3" fill="#ef4444"/>
+          <line x1="20" y1="100" x2="180" y2="100" stroke="#475569" stroke-width="14" stroke-linecap="round"/>
+          <line x1="100" y1="100" x2="100" y2="180" stroke="#475569" stroke-width="14" stroke-linecap="round"/>
+          <circle cx="100" cy="100" r="28" fill="#0f172a" stroke="#64748b" stroke-width="4"/>
+          <text x="100" y="105" text-anchor="middle" fill="#f97316" font-size="14" font-weight="900">APEX</text>
+        </svg>
+      </div>
+
+      <!-- Center: Instrument Cluster -->
+      <div class="glass rounded-t-3xl px-5 py-3 flex items-center gap-4 border-b-0 mb-2">
+        <div class="text-center">
+          <div class="text-[10px] text-slate-400">SPEED</div>
+          <div id="cockpitSpeed" class="font-mono font-black text-3xl text-cyan-300">0</div>
+          <div class="text-[10px] text-slate-400">KM/H</div>
+        </div>
+        <div class="w-12 h-12 rounded-xl bg-slate-900 border-2 border-orange-500 flex items-center justify-center font-racing text-2xl text-orange-400" id="cockpitGear">1</div>
+        <div class="text-center">
+          <div class="text-[10px] text-slate-400">RPM</div>
+          <div class="w-24 h-3 bg-slate-800 rounded-full overflow-hidden mt-1">
+            <div id="cockpitRpmBar" class="h-full bg-gradient-to-r from-green-400 via-yellow-400 to-red-500 w-1/4"></div>
+          </div>
+          <div id="cockpitRpmText" class="font-mono text-xs text-slate-300 mt-1">1200</div>
+        </div>
+      </div>
+
+      <!-- Right: Animated Pedals -->
+      <div class="flex items-end gap-2 bg-slate-950/80 p-3 rounded-t-2xl border border-slate-700">
+        <div class="text-center">
+          <div id="pedalClutch" class="pedal-box w-9 h-14 bg-slate-700 border-2 border-slate-500 rounded-lg flex items-center justify-center text-[10px] font-bold">C</div>
+          <div class="text-[9px] text-slate-400 mt-1">클러치</div>
+        </div>
+        <div class="text-center">
+          <div id="pedalBrake" class="pedal-box w-10 h-14 bg-slate-700 border-2 border-red-500/70 rounded-lg flex items-center justify-center text-[10px] font-bold">B</div>
+          <div class="text-[9px] text-slate-400 mt-1">브레이크</div>
+        </div>
+        <div class="text-center">
+          <div id="pedalGas" class="pedal-box w-9 h-16 bg-slate-700 border-2 border-green-500/70 rounded-lg flex items-center justify-center text-[10px] font-bold">A</div>
+          <div class="text-[9px] text-slate-400 mt-1">엑셀</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2P Split Screen Divider & P2 Mini HUD -->
+  <div id="splitHudOverlay" class="hidden fixed inset-0 pointer-events-none z-10">
+    <div class="fixed top-0 bottom-0 left-1/2 w-1 bg-slate-900/90 -translate-x-1/2"></div>
+    <div class="fixed bottom-24 left-3 glass rounded-xl px-3 py-1.5 text-xs">
+      <span class="text-cyan-400 font-black">P1 (WASD)</span> · <span id="p1SplitSpeed" class="font-mono font-bold">0</span> km/h · 순위 <span id="p1SplitRank" class="text-yellow-400 font-bold">1</span>
+    </div>
+    <div class="fixed bottom-24 right-3 glass rounded-xl px-3 py-1.5 text-xs">
+      <span class="text-orange-400 font-black">P2 (방향키)</span> · <span id="p2SplitSpeed" class="font-mono font-bold">0</span> km/h · 순위 <span id="p2SplitRank" class="text-yellow-400 font-bold">2</span>
+    </div>
+  </div>
+
+  <!-- Mobile Touch Controls (shown on touch/small screens) -->
+  <div id="touchControls" class="md:hidden fixed bottom-24 left-3 right-3 flex justify-between items-end pointer-events-none z-20">
+    <div class="flex gap-2 pointer-events-auto">
+      <button id="btnTouchLeft" class="w-14 h-14 rounded-2xl glass-light active:bg-cyan-500/60 text-2xl font-black">◀</button>
+      <button id="btnTouchRight" class="w-14 h-14 rounded-2xl glass-light active:bg-cyan-500/60 text-2xl font-black">▶</button>
+    </div>
+    <div class="flex gap-2 pointer-events-auto">
+      <button id="btnTouchBrake" class="w-14 h-14 rounded-2xl bg-red-600/70 active:bg-red-500 text-sm font-black border border-red-400">브레이크</button>
+      <button id="btnTouchGas" class="w-16 h-16 rounded-2xl bg-emerald-600/80 active:bg-emerald-500 text-sm font-black border border-emerald-300">엑셀</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM HUD BAR -->
+  <div class="flex items-end justify-between gap-2">
+    <!-- Left: Car Part Integrity (BeamNG Status) & Lights -->
+    <div class="glass rounded-2xl p-2.5 flex items-center gap-3">
+      <div>
+        <div class="text-[10px] text-slate-400 font-bold mb-1">파츠 상태 (BeamNG)</div>
+        <div class="grid grid-cols-3 gap-1 text-[10px] font-bold text-center">
+          <span id="partRoof" class="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-300">천장</span>
+          <span id="partEngine" class="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-300">엔진</span>
+          <span id="partDoors" class="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-300">문</span>
+          <span id="partWheels" class="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-300 col-span-2">타이어 4/4</span>
+          <span id="partWing" class="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-300">윙</span>
+        </div>
+      </div>
+      <div class="flex flex-col gap-1 text-xs border-l border-slate-700 pl-2.5">
+        <div class="flex items-center gap-1.5">
+          <span id="hudLeftBlink" class="text-slate-600 font-black">◀</span>
+          <span id="hudLightIcon" class="text-slate-500">💡</span>
+          <span id="hudRightBlink" class="text-slate-600 font-black">▶</span>
+        </div>
+        <div id="hudTimeOfDay" class="text-[10px] text-slate-300">☀️ 낮</div>
+      </div>
+    </div>
+
+    <!-- Center: Controls Hint (Desktop) -->
+    <div class="hidden md:flex glass rounded-xl px-3 py-1.5 text-[11px] text-slate-300 gap-3">
+      <span><b>↑↓←→</b> 운전</span>
+      <span><b>L</b> 라이트</span>
+      <span><b>Z/C</b> 깜박이</span>
+      <span><b>V</b> 실내/시점</span>
+      <span><b>R</b> 수리</span>
+      <span id="hudMtHint" class="hidden text-orange-300"><b>E/Q</b> 수동기어 · <b>Space</b> 클러치</span>
+    </div>
+
+    <!-- Right: Speedometer & Gear -->
+    <div class="glass rounded-2xl px-4 py-2 flex items-center gap-3">
+      <div class="text-center">
+        <div id="hudGearMode" class="text-[10px] text-orange-400 font-bold">AT</div>
+        <div id="hudGear" class="font-racing text-2xl text-white w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center">1</div>
+      </div>
+      <div class="text-right">
+        <div class="flex items-baseline justify-end gap-1">
+          <span id="hudSpeed" class="font-mono font-black text-3xl md:text-4xl text-cyan-300">0</span>
+          <span class="text-xs text-slate-400 font-bold">km/h</span>
+        </div>
+        <div class="w-28 h-2 bg-slate-800 rounded-full overflow-hidden mt-1">
+          <div id="hudRpmBar" class="h-full bg-gradient-to-r from-cyan-400 via-yellow-400 to-red-500 w-0 transition-all duration-75"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== RACE RESULTS OVERLAY ==================== -->
+<div id="screenResults" class="hidden fixed inset-0 z-40 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
+  <div class="glass rounded-3xl p-6 md:p-8 max-w-lg w-full text-center border-t-4 border-yellow-400 shadow-2xl">
+    <div id="resIcon" class="text-5xl mb-2">🏆</div>
+    <h2 id="resTitle" class="font-racing text-3xl text-white mb-1">레이스 완주!</h2>
+    <p id="resSub" class="text-sm text-slate-300 mb-5">멋진 주행이었습니다!</p>
+    <div class="bg-slate-900/80 rounded-2xl p-4 space-y-2 text-sm mb-5 text-left">
+      <div class="flex justify-between"><span class="text-slate-400">최종 순위</span><b id="resRank" class="text-yellow-400 text-lg">1위 / 36대</b></div>
+      <div class="flex justify-between"><span class="text-slate-400">주행 기록</span><b id="resRawTime" class="font-mono text-white">01:12.4</b></div>
+      <div class="flex justify-between"><span class="text-slate-400">트랙 이탈 페널티</span><b id="resPenalty" class="font-mono text-red-400">+0.0s</b></div>
+      <div class="flex justify-between border-t border-slate-700 pt-2"><span class="text-slate-300 font-bold">최종 합산 기록</span><b id="resFinalTime" class="font-mono text-cyan-300 text-base">01:12.4</b></div>
+      <div class="flex justify-between pt-1"><span class="text-slate-400">순위 보상 + 파손 보너스</span><b id="resReward" class="text-yellow-300 text-lg">+3,500 PT</b></div>
+    </div>
+    <div class="flex gap-3">
+      <button onclick="exitToLobby()" class="flex-1 py-3 rounded-xl bg-slate-700 hover:bg-slate-600 font-bold text-white">로비로 나가기</button>
+      <button onclick="restartCurrentGame()" class="flex-1 btn-racing py-3 rounded-xl font-bold text-white">다시 경주 🏁</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== PAUSE MENU OVERLAY ==================== -->
+<div id="pauseOverlay" class="hidden fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="glass rounded-3xl p-6 max-w-sm w-full text-center">
+    <h3 class="font-racing text-2xl text-white mb-4">일시정지 메뉴</h3>
+    <div class="space-y-2.5">
+      <button onclick="togglePauseMenu()" class="btn-racing w-full py-3 rounded-xl font-bold text-white">계속 달리기</button>
+      <button onclick="repairPlayerCar(); togglePauseMenu();" class="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 font-bold text-white">🔧 차량 즉시 수리 (R)</button>
+      <button onclick="toggleTransmissionQuick()" id="pauseTransBtn" class="w-full py-3 rounded-xl bg-slate-700 hover:bg-slate-600 font-bold text-white">기어: 자동 (AT)</button>
+      <button onclick="exitToLobby()" class="w-full py-3 rounded-xl bg-red-700/80 hover:bg-red-600 font-bold text-white">🚪 로비로 나가기</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============================================================================
+// 1. DATABASES (108 REAL CARS, PAINTS, UPGRADE PARTS, MAPS, WEATHER, TIRES, QUESTS)
+// ============================================================================
+const RAW_CAR_CATALOG = {
+  '랠리카': [
+    ['Subaru Impreza WRX STI', '#1d4ed8', 68, 72, 80, 82, 0],
+    ['Mitsubishi Lancer Evo VI', '#dc2626', 70, 74, 81, 82, 2200],
+    ['Toyota GR Yaris Rally1', '#f8fafc', 76, 82, 88, 84, 4800],
+    ['Hyundai i20 N Rally1', '#38bdf8', 75, 81, 87, 84, 4600],
+    ['Ford Puma Rally1', '#2563eb', 75, 80, 86, 83, 4500],
+    ['Lancia Stratos HF', '#16a34a', 72, 75, 85, 76, 3600],
+    ['Lancia 037 Rally', '#f1f5f9', 73, 76, 84, 77, 3800],
+    ['Audi Sport Quattro S1', '#facc15', 78, 84, 82, 86, 5400],
+    ['Lancia Delta HF Integrale', '#dc2626', 74, 78, 85, 82, 4200],
+    ['Peugeot 205 T16', '#e2e8f0', 76, 82, 86, 78, 4900],
+    ['Renault 5 Turbo', '#ef4444', 71, 75, 84, 75, 3400],
+    ['Toyota Celica GT-Four', '#f8fafc', 73, 77, 83, 81, 3900],
+    ['Ford Escort RS Cosworth', '#1e40af', 72, 76, 83, 80, 3500],
+    ['Citroen C3 WRC', '#b91c1c', 75, 80, 87, 82, 4700],
+    ['Volkswagen Polo R WRC', '#2563eb', 76, 81, 88, 83, 5000],
+    ['Skoda Fabia RS Rally2', '#22c55e', 73, 78, 85, 82, 4100],
+    ['Mini John Cooper Works WRC', '#dc2626', 71, 76, 86, 79, 3700],
+    ['Porsche 911 Dakar Rally', '#0284c7', 79, 83, 86, 88, 6200]
+  ],
+  '나스카': [
+    ['Toyota Camry XSE NASCAR', '#ef4444', 80, 74, 72, 92, 0],
+    ['Ford Mustang Dark Horse NASCAR', '#2563eb', 81, 75, 73, 92, 3200],
+    ['Chevrolet Camaro ZL1 NASCAR', '#facc15', 81, 75, 73, 93, 3400],
+    ['Toyota Tundra TRD Pro Truck', '#dc2626', 76, 72, 68, 97, 2900],
+    ['Ford F-150 NASCAR Truck', '#1d4ed8', 76, 72, 68, 97, 2900],
+    ['Chevrolet Silverado NASCAR Truck', '#f97316', 77, 73, 69, 98, 3100],
+    ['Plymouth Superbird #43', '#0ea5e9', 84, 76, 70, 94, 5800],
+    ['Dodge Charger Daytona NASCAR', '#b91c1c', 83, 76, 70, 94, 5500],
+    ['Chevrolet Monte Carlo SS #3', '#111827', 82, 77, 72, 95, 5200],
+    ['Ford Thunderbird NASCAR', '#eab308', 79, 74, 71, 91, 3600],
+    ['Pontiac Grand Prix NASCAR', '#ea580c', 79, 74, 71, 91, 3500],
+    ['Toyota Supra Xfinity', '#f8fafc', 78, 75, 74, 89, 3800],
+    ['Ford Mustang Xfinity', '#1e40af', 78, 75, 74, 89, 3800],
+    ['Chevrolet Camaro Xfinity', '#dc2626', 78, 75, 74, 89, 3800],
+    ['Buick Regal GNX NASCAR', '#1e293b', 80, 76, 71, 92, 4300],
+    ['Dodge Challenger NASCAR', '#7c3aed', 81, 76, 72, 93, 4500],
+    ['Oldsmobile Cutlass NASCAR', '#16a34a', 78, 73, 70, 91, 3300],
+    ['Mercury Cyclone Spoiler', '#f59e0b', 80, 74, 70, 92, 4000]
+  ],
+  'GT2/GT3': [
+    ['Porsche 911 GT3 R', '#f8fafc', 84, 83, 88, 84, 6500],
+    ['Ferrari 296 GT3', '#dc2626', 85, 84, 89, 82, 7200],
+    ['Lamborghini Huracan GT3 Evo2', '#84cc16', 85, 84, 88, 83, 7000],
+    ['BMW M4 GT3', '#1d4ed8', 84, 82, 87, 86, 6600],
+    ['Mercedes-AMG GT3 Evo', '#94a3b8', 84, 82, 87, 87, 6700],
+    ['Audi R8 LMS GT3 Evo II', '#e2e8f0', 84, 83, 88, 84, 6800],
+    ['Aston Martin Vantage GT3', '#059669', 84, 82, 87, 85, 6900],
+    ['McLaren 720S GT3 Evo', '#f97316', 86, 85, 89, 81, 7400],
+    ['Ford Mustang GT3', '#2563eb', 83, 81, 85, 88, 6300],
+    ['Chevrolet Corvette Z06 GT3.R', '#facc15', 84, 83, 86, 87, 6800],
+    ['Lexus RC F GT3', '#0ea5e9', 82, 80, 85, 86, 6000],
+    ['Honda NSX GT3 Evo22', '#ef4444', 83, 82, 87, 83, 6400],
+    ['Nissan GT-R Nismo GT3', '#f1f5f9', 83, 83, 84, 88, 6500],
+    ['Bentley Continental GT3', '#15803d', 82, 80, 83, 92, 6200],
+    ['Maserati MC20 GT2', '#1e40af', 86, 84, 85, 83, 7600],
+    ['KTM X-Bow GT2', '#f97316', 85, 86, 88, 79, 7300],
+    ['Porsche 911 GT2 RS Clubsport', '#cbd5e1', 87, 85, 86, 84, 7900],
+    ['Audi R8 LMS GT2', '#b91c1c', 86, 84, 85, 85, 7700]
+  ],
+  '하이퍼카': [
+    ['Apollo Project Evo', '#f97316', 94, 92, 90, 78, 13500],
+    ['McLaren Speedtail', '#38bdf8', 97, 91, 86, 76, 14500],
+    ['Bugatti Chiron Super Sport', '#1e3a8a', 99, 94, 83, 84, 16000],
+    ['Bugatti Bolide', '#0284c7', 98, 97, 93, 75, 17500],
+    ['Koenigsegg Jesko Absolut', '#f8fafc', 100, 95, 87, 78, 18000],
+    ['Aston Martin Valkyrie', '#047857', 95, 96, 95, 74, 16500],
+    ['Pagani Huayra R', '#cbd5e1', 93, 91, 91, 77, 13000],
+    ['Ferrari LaFerrari FXX-K', '#dc2626', 94, 93, 92, 78, 14200],
+    ['Lamborghini Revuelto', '#facc15', 92, 92, 88, 80, 11800],
+    ['Rimac Nevera', '#06b6d4', 96, 99, 86, 82, 15500],
+    ['Hennessey Venom F5', '#eab308', 99, 94, 84, 77, 16200],
+    ['SSC Tuatara', '#e2e8f0', 98, 93, 84, 76, 15200],
+    ['Porsche 918 Spyder', '#94a3b8', 91, 92, 90, 81, 11500],
+    ['McLaren P1 GTR', '#f59e0b', 93, 92, 92, 77, 13200],
+    ['Lotus Evija', '#16a34a', 95, 97, 89, 76, 14000],
+    ['Pininfarina Battista', '#ef4444', 94, 98, 87, 79, 13800],
+    ['Zenvo Aurora Tur', '#7c3aed', 96, 93, 88, 78, 14800],
+    ['Gordon Murray T.50', '#64748b', 92, 91, 94, 75, 12800]
+  ],
+  '르망 24시': [
+    ['Acura ARX-06', '#2563eb', 94, 93, 94, 85, 14000],
+    ['Ferrari 499P', '#dc2626', 95, 94, 95, 85, 15000],
+    ['Porsche 963', '#f8fafc', 94, 93, 94, 86, 14500],
+    ['Toyota GR010 Hybrid', '#111827', 95, 94, 94, 86, 14800],
+    ['Cadillac V-Series.R', '#facc15', 94, 92, 93, 87, 14200],
+    ['Peugeot 9X8', '#64748b', 93, 92, 93, 84, 13800],
+    ['BMW M Hybrid V8', '#1d4ed8', 93, 92, 93, 86, 13900],
+    ['Alpine A424', '#0284c7', 92, 91, 92, 84, 13200],
+    ['Lamborghini SC63', '#84cc16', 93, 92, 92, 85, 13600],
+    ['Isotta Fraschini Tipo 6', '#e2e8f0', 91, 90, 91, 83, 12400],
+    ['Glickenhaus SCG 007', '#38bdf8', 91, 90, 90, 84, 12200],
+    ['Vanwall Vandervell 680', '#15803d', 90, 89, 90, 83, 11900],
+    ['Porsche 919 Hybrid Evo', '#f1f5f9', 99, 98, 98, 82, 19500],
+    ['Audi R18 e-tron quattro', '#94a3b8', 94, 94, 94, 86, 14600],
+    ['Mazda 787B', '#f97316', 93, 90, 91, 85, 13500],
+    ['Ford GT40 Mk II', '#1e40af', 89, 86, 85, 87, 10800],
+    ['Jaguar XJR-9', '#7e22ce', 91, 88, 88, 85, 11600],
+    ['Mercedes-Benz CLK GTR', '#cbd5e1', 92, 90, 89, 86, 12600]
+  ],
+  'F1': [
+    ['Red Bull RB20', '#1e3a8a', 98, 99, 100, 68, 22000],
+    ['Ferrari SF-24', '#dc2626', 98, 98, 99, 68, 21500],
+    ['Mercedes-AMG W15', '#14b8a6', 97, 98, 99, 69, 21000],
+    ['McLaren MCL38', '#f97316', 98, 99, 99, 68, 21800],
+    ['Aston Martin AMR24', '#047857', 96, 97, 98, 69, 19500],
+    ['Alpine A524', '#ec4899', 95, 96, 97, 68, 18500],
+    ['Williams FW46', '#1d4ed8', 95, 96, 97, 68, 18200],
+    ['VCARB 01', '#2563eb', 95, 96, 97, 68, 18400],
+    ['Kick Sauber C44', '#22c55e', 94, 95, 96, 68, 17800],
+    ['Haas VF-24', '#f8fafc', 94, 95, 96, 69, 17600],
+    ['McLaren MP4/4', '#ef4444', 96, 95, 96, 70, 20000],
+    ['Ferrari F2004', '#b91c1c', 98, 98, 98, 70, 22500],
+    ['Williams FW14B', '#facc15', 97, 97, 99, 70, 20500],
+    ['Lotus 79', '#111827', 93, 92, 95, 70, 17200],
+    ['Brawn BGP 001', '#bef264', 96, 96, 98, 69, 19800],
+    ['Red Bull RB9', '#312e81', 97, 98, 99, 69, 21200],
+    ['Mercedes W11 EQ', '#0f172a', 99, 99, 100, 69, 23500],
+    ['Renault R25', '#38bdf8', 96, 96, 97, 70, 19200]
+  ]
+};
+
+const CARS_DB = [];
+Object.keys(RAW_CAR_CATALOG).forEach((cls, cIdx) => {
+  RAW_CAR_CATALOG[cls].forEach((row, idx) => {
+    CARS_DB.push({
+      id: `car_${cIdx}_${idx + 1}`,
+      name: row[0],
+      cls,
+      color: row[1],
+      speed: row[2],
+      accel: row[3],
+      handling: row[4],
+      durability: row[5],
+      price: row[6]
+    });
+  });
+});
+
+const PAINTS_DB = [
+  { id: 'paint_red', name: '레이싱 레드', hex: '#dc2626', price: 500 },
+  { id: 'paint_blue', name: '사파이어 블루', hex: '#2563eb', price: 500 },
+  { id: 'paint_yellow', name: '썬더 옐로우', hex: '#facc15', price: 600 },
+  { id: 'paint_orange', name: '파파야 오렌지', hex: '#f97316', price: 600 },
+  { id: 'paint_green', name: '브리티시 그린', hex: '#059669', price: 700 },
+  { id: 'paint_cyan', name: '네온 시안', hex: '#06b6d4', price: 800 },
+  { id: 'paint_purple', name: '미드나잇 퍼플', hex: '#7c3aed', price: 900 },
+  { id: 'paint_pink', name: '사이버 핑크', hex: '#ec4899', price: 900 },
+  { id: 'paint_white', name: '펄 화이트', hex: '#f8fafc', price: 700 },
+  { id: 'paint_black', name: '스텔스 블랙', hex: '#111827', price: 1000 },
+  { id: 'paint_lime', name: '애시드 라임', hex: '#84cc16', price: 850 },
+  { id: 'paint_gold', name: '챔피언 골드', hex: '#eab308', price: 1500 }
+];
+
+const PARTS_DB = [
+  { id: 'part_twin_turbo', name: '트윈 터보 키트', icon: '🌀', stat: 'speed', bonus: 8, price: 2200, desc: '최고속도 +8' },
+  { id: 'part_v12_ecu', name: '레이싱 ECU 칩', icon: '⚡', stat: 'accel', bonus: 9, price: 2000, desc: '가속력 +9' },
+  { id: 'part_aero_kit', name: '카본 에어로 서스펜션', icon: '🪽', stat: 'handling', bonus: 9, price: 1800, desc: '핸들링 +9' },
+  { id: 'part_rollcage', name: '티타늄 롤케이지', icon: '🛡️', stat: 'durability', bonus: 15, price: 2100, desc: '내구도 +15 (파츠 분리 저항)' },
+  { id: 'part_nitro_inj', name: '하이옥탄 연료 분사기', icon: '🔥', stat: 'speed', bonus: 12, price: 3800, desc: '최고속도 +12' },
+  { id: 'part_carbon_brakes', name: '세라믹 브레이크 & 기어박스', icon: '⚙️', stat: 'accel', bonus: 12, price: 3600, desc: '가속력 +12' }
+];
+
+const MAPS_DB = [
+  { id: 'lemans', name: '르망 24시 서킷', icon: '🇫🇷', desc: '초고속 뮬산 직선과 테크니컬 시케인이 공존하는 전설의 서킷', roadColor: 0x262d38, groundColor: 0x1e3f20 },
+  { id: 'daytona', name: '나스카 데이토나 오벌', icon: '🇺🇸', desc: '36대가 풀스로틀로 밀치고 달리는 초고속 대형 오벌 트랙', roadColor: 0x2a2f3a, groundColor: 0x234726 },
+  { id: 'rally', name: '핀란드 랠리 스테이지', icon: '🌲', desc: '비포장 흙길과 연속 헤어핀! 오프로드 타이어가 유리합니다', roadColor: 0x785032, groundColor: 0x263f1e }
+];
+
+const WEATHERS_DB = [
+  { id: 'sunny', name: '☀️ 맑음', hint: '건조한 노면! 슬릭 타이어가 최고의 접지력을 발휘합니다.', fog: 0.0011, rain: false },
+  { id: 'cloudy', name: '⛅ 흐림', hint: '선선한 날씨! 슬릭 또는 랠리에서는 오프로드 타이어 추천.', fog: 0.0022, rain: false },
+  { id: 'rain', name: '🌧️ 비', hint: '노면이 미끄럽습니다! 빗길용 웨트 타이어를 장착하세요.', fog: 0.0032, rain: true },
+  { id: 'storm', name: '⛈️ 폭풍우', hint: '시야가 어둡고 매우 미끄럽습니다! L키 라이트 + 웨트 타이어 필수!', fog: 0.0046, rain: true }
+];
+
+const TIRES_DB = [
+  { id: 'slick', name: '슬릭 타이어 (Slick)', desc: '맑은 아스팔트 최고 속도 & 그립' },
+  { id: 'wet', name: '웨트 타이어 (Wet)', desc: '비·폭풍우 빗길 미끄럼 방지 특화' },
+  { id: 'offroad', name: '오프로드 타이어 (Gravel)', desc: '랠리 흙길·비포장 노면 최강 접지력' }
+];
+
+const QUESTS_DB = [
+  { id: 'q_race1', title: '첫 번째 완주', desc: '경주 모드 1회 완주하기', key: 'racesFinished', target: 1, reward: 1500 },
+  { id: 'q_smash5', title: '파괴 본능', desc: '충돌로 상대 차량 파츠 5개 파손시키기', key: 'carsSmashed', target: 5, reward: 2200 },
+  { id: 'q_top3', title: '포디움 입성', desc: '경주에서 3위 이내로 완주하기', key: 'top3Count', target: 1, reward: 3000 },
+  { id: 'q_win1', title: '멀티클래스 챔피언', desc: '36대 경주에서 1등 우승하기', key: 'wins', target: 1, reward: 5000 },
+  { id: 'q_lights', title: '야간 드라이버', desc: '주행 중 L키로 헤드라이트 켜기', key: 'lightsToggled', target: 1, reward: 800 },
+  { id: 'q_jump', title: '물리 테스트 점프', desc: '프리맵 점프대에서 점프하기', key: 'freeJumps', target: 1, reward: 1200 },
+  { id: 'q_250', title: '초음속 질주', desc: '주행 중 시속 250km/h 돌파하기', key: 'hit250', target: 1, reward: 2500 }
+];
+
+// ============================================================================
+// 2. SAVE / LOAD & GLOBAL STATE
+// ============================================================================
+const SAVE_KEY = 'apex_crash_save_v3';
+
+function getDefaultSave() {
+  return {
+    nickname: '',
+    points: 5000,
+    ownedCars: ['car_0_1', 'car_1_1'], // Subaru Impreza WRX STI & Toyota Camry XSE NASCAR
+    ownedPaints: [],
+    ownedParts: {}, // partId -> quantity in inventory
+    carColors: {},  // carId -> hex
+    carUpgrades: {}, // carId -> array of equipped partIds
+    usedTrials: [],
+    questProgress: {
+      racesFinished: 0, carsSmashed: 0, top3Count: 0, wins: 0,
+      lightsToggled: 0, freeJumps: 0, hit250: 0
+    },
+    claimedQuests: [],
+    lastDailyClaim: '',
+    settings: { transmission: 'AT', sound: true }
+  };
+}
+
+let saveData = getDefaultSave();
+let currentMode = 'race';
+let selectedCarId = 'car_0_1';
+let activeTrialCarId = null;
+let selectedMapId = 'lemans';
+let selectedTireId = 'slick';
+let currentWeather = WEATHERS_DB[0];
+
+// 3D & Match runtime globals
+let scene, camera, camera2, renderer, dirLight, ambLight, worldGroup, sharedGeo;
+let cars = [], playerCar = null, player2Car = null;
+let debrisList = [], particles = [], obstacles = [];
+let trackPoints = [], trackRoadWidth = 22;
+let mapBounds = { minX: -260, maxX: 260, minZ: -260, maxZ: 260 };
+let rainSystem = null;
+let isGameRunning = false, isPaused = false, raceEnded = false;
+let dayTime = 1.0, raceElapsed = 0;
+let defenseTimer = 0, defenseEndedNotified = false;
+let firstFinishTriggered = false, explosionCountdown = 120;
+let totalLaps = 3, smashesThisMatch = 0;
+let cameraMode = 0, camYawOffset = 0, camPitchOffset = 0;
+let isDraggingCam = false, lastMouseX = 0, lastMouseY = 0;
+let shopCurrentTab = 'cars', shopClassFilter = '전체', shopSearchQuery = '';
+let garageSelectedCarId = 'car_0_1';
+
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      saveData = Object.assign(getDefaultSave(), parsed);
+      saveData.questProgress = Object.assign(getDefaultSave().questProgress, parsed.questProgress || {});
+      saveData.settings = Object.assign(getDefaultSave().settings, parsed.settings || {});
+      if (!Array.isArray(saveData.ownedCars) || saveData.ownedCars.length === 0) {
+        saveData.ownedCars = ['car_0_1', 'car_1_1'];
+      }
+    }
+  } catch (e) {
+    saveData = getDefaultSave();
+  }
+  selectedCarId = saveData.ownedCars[0] || 'car_0_1';
+  garageSelectedCarId = selectedCarId;
+}
+
+function persistSave() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(saveData));
+  } catch (e) {
+    // Ignore storage quota errors in restricted sandboxes
+  }
+  updateLobbyHeaderUI();
+}
+
+function getEffectiveCarStats(carId) {
+  const base = CARS_DB.find(c => c.id === carId) || CARS_DB[0];
+  const res = { speed: base.speed, accel: base.accel, handling: base.handling, durability: base.durability };
+  const equipped = saveData.carUpgrades[carId] || [];
+  equipped.forEach(pid => {
+    const part = PARTS_DB.find(p => p.id === pid);
+    if (part && res[part.stat] !== undefined) res[part.stat] = Math.min(125, res[part.stat] + part.bonus);
+  });
+  return res;
+}
+
+function getCarColor(carId) {
+  if (saveData.carColors[carId]) return saveData.carColors[carId];
+  const base = CARS_DB.find(c => c.id === carId);
+  return base ? base.color : '#ef4444';
+}
+
+let toastTimeoutId = null;
+function showToast(message, extraClass = 'bg-slate-900/85 border-slate-600', force = false) {
+  if (!force && isGameRunning) return;
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  container.innerHTML = '';
+  const el = document.createElement('div');
+  el.className = `px-3 py-1.5 rounded-xl border text-xs font-bold text-white shadow-lg backdrop-blur-sm ${extraClass}`;
+  el.textContent = message;
+  container.appendChild(el);
+  if (toastTimeoutId) clearTimeout(toastTimeoutId);
+  toastTimeoutId = setTimeout(() => {
+    if (container.contains(el)) container.removeChild(el);
+  }, 1500);
+}
+
+function updateLobbyHeaderUI() {
+  const nickEl = document.getElementById('lobbyNick');
+  const ptsEl = document.getElementById('lobbyPoints');
+  const ownEl = document.getElementById('lobbyOwnedCount');
+  if (nickEl) nickEl.textContent = saveData.nickname || '레이서';
+  if (ptsEl) ptsEl.textContent = saveData.points.toLocaleString();
+  if (ownEl) ownEl.textContent = saveData.ownedCars.length;
+
+  const today = new Date().toDateString();
+  const hasDaily = saveData.lastDailyClaim !== today;
+  const hasQuest = QUESTS_DB.some(q => !saveData.claimedQuests.includes(q.id) && (saveData.questProgress[q.key] || 0) >= q.target);
+  const badge = document.getElementById('questBadge');
+  if (badge) badge.classList.toggle('hidden', !(hasDaily || hasQuest));
+}
+
+// ============================================================================
+// 3. WEB AUDIO SYNTHESIZER (NO EXTERNAL SOUND URLS)
+// ============================================================================
+let audioCtx = null, engineOsc = null, engineGain = null;
+
+function initAudio() {
+  if (!saveData.settings.sound) return;
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      engineOsc = audioCtx.createOscillator();
+      engineGain = audioCtx.createGain();
+      engineOsc.type = 'sawtooth';
+      engineOsc.frequency.value = 65;
+      engineGain.gain.value = 0;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 420;
+      engineOsc.connect(filter);
+      filter.connect(engineGain);
+      engineGain.connect(audioCtx.destination);
+      engineOsc.start();
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (e) {}
+}
+
+function playBeep(freq = 540, dur = 0.06) {
+  if (!saveData.settings.sound || !audioCtx) return;
+  try {
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    g.gain.setValueAtTime(0.08, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    osc.connect(g);
+    g.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + dur);
+  } catch (e) {}
+}
+
+function playCrashSound(intensity = 1) {
+  if (!saveData.settings.sound || !audioCtx) return;
+  try {
+    const dur = 0.18;
+    const buf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * dur), audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.35));
+    }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const g = audioCtx.createGain();
+    g.gain.value = Math.min(0.24, 0.08 * intensity);
+    src.connect(g);
+    g.connect(audioCtx.destination);
+    src.start();
+  } catch (e) {}
+}
+
+function playExplosionSound() {
+  if (!saveData.settings.sound || !audioCtx) return;
+  try {
+    const dur = 0.65;
+    const buf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * dur), audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.45));
+    }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 260;
+    const g = audioCtx.createGain();
+    g.gain.value = 0.35;
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(audioCtx.destination);
+    src.start();
+  } catch (e) {}
+}
+
+function updateEngineSound(kmh, active) {
+  if (!engineOsc || !engineGain || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  if (!active || !saveData.settings.sound) {
+    engineGain.gain.setTargetAtTime(0, now, 0.06);
+    return;
+  }
+  engineOsc.frequency.setTargetAtTime(55 + Math.min(240, kmh * 0.72), now, 0.05);
+  engineGain.gain.setTargetAtTime(0.032 + Math.min(0.035, kmh * 0.00014), now, 0.05);
+}
+
+// ============================================================================
+// 4. LOBBY, SETUP SCREEN & MODALS (CAR SHOP, PARTS, GARAGE, QUESTS, SETTINGS)
+// ============================================================================
+function showLobby() {
+  document.getElementById('screenStart').classList.add('hidden');
+  document.getElementById('screenSetup').classList.add('hidden');
+  document.getElementById('gameHUD').classList.add('hidden');
+  document.getElementById('screenResults').classList.add('hidden');
+  document.getElementById('pauseOverlay').classList.add('hidden');
+  document.getElementById('screenLobby').classList.remove('hidden');
+  closeModal();
+  updateLobbyHeaderUI();
+}
+
+function selectPlayMode(mode) {
+  currentMode = mode;
+  rollRandomWeather(false);
+  document.getElementById('screenLobby').classList.add('hidden');
+  document.getElementById('screenSetup').classList.remove('hidden');
+
+  const titles = {
+    race: '🏁 경주 모드 설정 (36대 멀티클래스)',
+    free: '💥 프리맵 설정 (물리엔진 테스트장)',
+    city: '🏙️ 도시맵 설정 (도심 자유 주행)',
+    split2p: '👥 2인 화면 분할 멀티플레이 설정'
+  };
+  document.getElementById('setupModeTitle').textContent = titles[mode] || '게임 설정';
+  document.getElementById('setupMapSection').classList.toggle('hidden', mode !== 'race' && mode !== 'split2p');
+
+  if (!saveData.ownedCars.includes(selectedCarId) && selectedCarId !== activeTrialCarId) {
+    selectedCarId = saveData.ownedCars[0] || 'car_0_1';
+  }
+  renderSetupScreen();
+}
+
+function rollRandomWeather(shouldRender = true) {
+  currentWeather = WEATHERS_DB[Math.floor(Math.random() * WEATHERS_DB.length)];
+  if (shouldRender) renderSetupScreen();
+}
+
+function renderSetupScreen() {
+  const listEl = document.getElementById('setupCarList');
+  const poolIds = [...saveData.ownedCars];
+  if (activeTrialCarId && !poolIds.includes(activeTrialCarId)) poolIds.unshift(activeTrialCarId);
+
+  document.getElementById('setupTrialNote').textContent = activeTrialCarId ? ' (✨ 1회 무료체험 차량 활성!)' : '';
+  const selCarObj = CARS_DB.find(c => c.id === selectedCarId) || CARS_DB[0];
+  document.getElementById('setupSelectedCarName').textContent = selCarObj.name;
+
+  listEl.innerHTML = poolIds.map(id => {
+    const car = CARS_DB.find(c => c.id === id);
+    if (!car) return '';
+    const stats = getEffectiveCarStats(id);
+    const col = getCarColor(id);
+    const isSel = id === selectedCarId;
+    const isTrial = id === activeTrialCarId && !saveData.ownedCars.includes(id);
+    return `
+      <button onclick="selectSetupCar('${id}')" class="text-left p-3 rounded-xl border-2 transition ${isSel ? 'bg-slate-800 border-orange-500 shadow-lg' : 'bg-slate-900/75 border-slate-700 hover:border-slate-500'}">
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-4 h-4 rounded-full border border-white/40 shrink-0" style="background:${col}"></span>
+            <span class="font-bold text-sm text-white truncate">${car.name}</span>
+          </div>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-cyan-300 shrink-0">${isTrial ? '무료체험' : car.cls}</span>
+        </div>
+        <div class="grid grid-cols-4 gap-1 text-[10px] text-slate-300 mt-1.5">
+          <div>속도 <b class="text-white">${stats.speed}</b></div>
+          <div>가속 <b class="text-white">${stats.accel}</b></div>
+          <div>조향 <b class="text-white">${stats.handling}</b></div>
+          <div>내구 <b class="text-white">${stats.durability}</b></div>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  // Map buttons
+  const mapEl = document.getElementById('setupMapButtons');
+  mapEl.innerHTML = MAPS_DB.map(m => {
+    const active = m.id === selectedMapId;
+    return `
+      <button onclick="selectSetupMap('${m.id}')" class="text-left p-2.5 rounded-xl border transition ${active ? 'bg-orange-500/20 border-orange-400' : 'bg-slate-900/70 border-slate-700 hover:border-slate-500'}">
+        <div class="font-bold text-sm text-white">${m.icon} ${m.name}</div>
+        <div class="text-[11px] text-slate-300">${m.desc}</div>
+      </button>
+    `;
+  }).join('');
+
+  // Weather display
+  document.getElementById('setupWeatherDisplay').textContent = currentWeather.name;
+  document.getElementById('setupWeatherHint').textContent = currentWeather.hint;
+
+  // Tire buttons
+  const tireEl = document.getElementById('setupTireButtons');
+  tireEl.innerHTML = TIRES_DB.map(t => {
+    const active = t.id === selectedTireId;
+    return `
+      <button onclick="selectSetupTire('${t.id}')" class="text-left p-2.5 rounded-xl border transition ${active ? 'bg-yellow-500/20 border-yellow-400' : 'bg-slate-900/70 border-slate-700 hover:border-slate-500'}">
+        <div class="font-bold text-xs text-white">🛞 ${t.name}</div>
+        <div class="text-[11px] text-slate-300">${t.desc}</div>
+      </button>
+    `;
+  }).join('');
+}
+
+function selectSetupCar(id) { selectedCarId = id; playBeep(520, 0.04); renderSetupScreen(); }
+function selectSetupMap(id) { selectedMapId = id; playBeep(520, 0.04); renderSetupScreen(); }
+function selectSetupTire(id) { selectedTireId = id; playBeep(520, 0.04); renderSetupScreen(); }
+
+function openModal(html) {
+  document.getElementById('modalContent').innerHTML = html;
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+}
+
+function closeModal() {
+  document.getElementById('modalBackdrop').classList.add('hidden');
+}
+
+// --- CAR & PAINT SHOP MODAL (108 CARS + FREE TRIAL + PAINTS) ---
+function openShopModal(tab = 'cars') {
+  shopCurrentTab = tab;
+  renderShopModal();
+}
+
+function renderShopModal() {
+  const classes = ['전체', '랠리카', '나스카', 'GT2/GT3', '하이퍼카', '르망 24시', 'F1'];
+  let bodyHtml = '';
+
+  if (shopCurrentTab === 'cars') {
+    const filtered = CARS_DB.filter(c => {
+      const okCls = shopClassFilter === '전체' || c.cls === shopClassFilter;
+      const okQ = !shopSearchQuery || c.name.toLowerCase().includes(shopSearchQuery.toLowerCase());
+      return okCls && okQ;
+    });
+
+    bodyHtml = `
+      <div class="flex flex-wrap items-center gap-2 mb-3">
+        <div class="flex flex-wrap gap-1.5">
+          ${classes.map(cls => `
+            <button onclick="shopClassFilter='${cls}'; renderShopModal();" class="px-3 py-1 rounded-lg text-xs font-bold transition ${shopClassFilter === cls ? 'bg-red-500 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}">${cls}</button>
+          `).join('')}
+        </div>
+        <input type="text" value="${shopSearchQuery}" oninput="shopSearchQuery=this.value; renderShopModal();" placeholder="차량 이름 검색 (예: Acura, Apollo...)"
+          class="ml-auto px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-orange-500 w-52" />
+      </div>
+      <div class="flex-1 overflow-y-auto scrollbar-thin grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pr-1">
+        ${filtered.map(c => {
+          const owned = saveData.ownedCars.includes(c.id);
+          const trialUsed = saveData.usedTrials.includes(c.id);
+          return `
+            <div class="bg-slate-900/85 border border-slate-700 rounded-xl p-3 flex flex-col justify-between">
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-cyan-300">${c.cls}</span>
+                  <span class="w-4 h-4 rounded-full border border-white/40" style="background:${c.color}"></span>
+                </div>
+                <div class="font-bold text-sm text-white mb-2">${c.name}</div>
+                <div class="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] text-slate-300 mb-3">
+                  <div>속도 <b class="text-white">${c.speed}</b></div>
+                  <div>가속 <b class="text-white">${c.accel}</b></div>
+                  <div>조향 <b class="text-white">${c.handling}</b></div>
+                  <div>내구 <b class="text-white">${c.durability}</b></div>
+                </div>
+              </div>
+              <div class="flex gap-1.5">
+                ${owned
+                  ? `<div class="flex-1 text-center py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-bold">보유 중 ✓</div>`
+                  : `<button onclick="buyCar('${c.id}')" class="flex-1 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold">🪙 ${c.price.toLocaleString()} 구매</button>
+                     <button onclick="tryFreeTrial('${c.id}')" ${trialUsed ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg text-xs font-bold ${trialUsed ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-cyan-600 hover:bg-cyan-500 text-white'}">${trialUsed ? '체험완료' : '1회 무료체험'}</button>`
+                }
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="flex-1 overflow-y-auto scrollbar-thin grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 pr-1">
+        ${PAINTS_DB.map(p => {
+          const owned = saveData.ownedPaints.includes(p.id);
+          return `
+            <div class="bg-slate-900/85 border border-slate-700 rounded-xl p-3 text-center">
+              <div class="w-full h-14 rounded-lg mb-2 border border-white/20 shadow-inner" style="background:${p.hex}"></div>
+              <div class="font-bold text-sm text-white mb-2">${p.name}</div>
+              ${owned
+                ? `<div class="py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-bold">보유 중 ✓</div>`
+                : `<button onclick="buyPaint('${p.id}')" class="w-full py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold">🪙 ${p.price.toLocaleString()} PT</button>`
+              }
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  openModal(`
+    <div class="p-4 border-b border-slate-700 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <h3 class="font-racing text-2xl text-white">🏪 자동차 상점</h3>
+        <div class="flex bg-slate-800 rounded-xl p-1">
+          <button onclick="openShopModal('cars')" class="px-3 py-1 rounded-lg text-xs font-bold ${shopCurrentTab === 'cars' ? 'bg-red-500 text-white' : 'text-slate-300'}">차량 (${CARS_DB.length}대)</button>
+          <button onclick="openShopModal('paints')" class="px-3 py-1 rounded-lg text-xs font-bold ${shopCurrentTab === 'paints' ? 'bg-red-500 text-white' : 'text-slate-300'}">🎨 페인트 도색</button>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="text-sm font-black text-yellow-300">🪙 ${saveData.points.toLocaleString()} PT</span>
+        <button onclick="closeModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold">닫기 ✕</button>
+      </div>
+    </div>
+    <div class="p-4 flex-1 flex flex-col overflow-hidden">${bodyHtml}</div>
+  `);
+}
+
+function buyCar(carId) {
+  const car = CARS_DB.find(c => c.id === carId);
+  if (!car || saveData.ownedCars.includes(carId)) return;
+  if (saveData.points < car.price) {
+    showToast('포인트가 부족합니다!', 'bg-red-900/90 border-red-400', true);
+    return;
+  }
+  saveData.points -= car.price;
+  saveData.ownedCars.push(carId);
+  selectedCarId = carId;
+  persistSave();
+  playBeep(760, 0.08);
+  showToast(`🎉 ${car.name} 구매 완료!`, 'bg-emerald-900/90 border-emerald-400', true);
+  renderShopModal();
+}
+
+function tryFreeTrial(carId) {
+  if (saveData.usedTrials.includes(carId)) return;
+  activeTrialCarId = carId;
+  selectedCarId = carId;
+  playBeep(680, 0.08);
+  closeModal();
+  selectPlayMode('race');
+  showToast('✨ 1게임 무료체험 차량이 선택되었습니다!', 'bg-cyan-900/90 border-cyan-400', true);
+}
+
+function buyPaint(paintId) {
+  const p = PAINTS_DB.find(x => x.id === paintId);
+  if (!p || saveData.ownedPaints.includes(paintId)) return;
+  if (saveData.points < p.price) {
+    showToast('포인트가 부족합니다!', 'bg-red-900/90 border-red-400', true);
+    return;
+  }
+  saveData.points -= p.price;
+  saveData.ownedPaints.push(paintId);
+  persistSave();
+  playBeep(720, 0.07);
+  showToast(`🎨 ${p.name} 도색 구매 완료! '내 자동차'에서 적용하세요.`, 'bg-emerald-900/90 border-emerald-400', true);
+  renderShopModal();
+}
+
+// --- UPGRADE PARTS SHOP MODAL ---
+function openPartsModal() {
+  openModal(`
+    <div class="p-4 border-b border-slate-700 flex items-center justify-between">
+      <div>
+        <h3 class="font-racing text-2xl text-white">🔧 업그레이드 파츠 상점</h3>
+        <p class="text-xs text-slate-400">파츠를 구매한 뒤 '내 자동차' 메뉴에서 원하는 차량에 장착하세요</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="text-sm font-black text-yellow-300">🪙 ${saveData.points.toLocaleString()} PT</span>
+        <button onclick="closeModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold">닫기 ✕</button>
+      </div>
+    </div>
+    <div class="p-4 overflow-y-auto scrollbar-thin grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      ${PARTS_DB.map(part => {
+        const count = saveData.ownedParts[part.id] || 0;
+        return `
+          <div class="bg-slate-900/85 border border-slate-700 rounded-2xl p-4 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-3xl">${part.icon}</span>
+                <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-800 text-cyan-300">보유: ${count}개</span>
+              </div>
+              <div class="font-bold text-base text-white">${part.name}</div>
+              <div class="text-xs text-orange-300 font-bold mt-1 mb-3">${part.desc}</div>
+            </div>
+            <button onclick="buyPart('${part.id}')" class="w-full py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold">🪙 ${part.price.toLocaleString()} PT 구매</button>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `);
+}
+
+function buyPart(partId) {
+  const part = PARTS_DB.find(p => p.id === partId);
+  if (!part) return;
+  if (saveData.points < part.price) {
+    showToast('포인트가 부족합니다!', 'bg-red-900/90 border-red-400', true);
+    return;
+  }
+  saveData.points -= part.price;
+  saveData.ownedParts[partId] = (saveData.ownedParts[partId] || 0) + 1;
+  persistSave();
+  playBeep(700, 0.06);
+  showToast(`🔧 ${part.name} 구매 완료!`, 'bg-emerald-900/90 border-emerald-400', true);
+  openPartsModal();
+}
+
+// --- MY GARAGE MODAL (EQUIP UPGRADE PARTS & APPLY PAINTS) ---
+function openGarageModal() {
+  if (!saveData.ownedCars.includes(garageSelectedCarId)) garageSelectedCarId = saveData.ownedCars[0];
+  const car = CARS_DB.find(c => c.id === garageSelectedCarId) || CARS_DB[0];
+  const stats = getEffectiveCarStats(car.id);
+  const equipped = saveData.carUpgrades[car.id] || [];
+  const curColor = getCarColor(car.id);
+
+  openModal(`
+    <div class="p-4 border-b border-slate-700 flex items-center justify-between">
+      <h3 class="font-racing text-2xl text-white">🚘 내 자동차 차고</h3>
+      <button onclick="closeModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold">닫기 ✕</button>
+    </div>
+    <div class="p-4 flex-1 grid grid-cols-1 md:grid-cols-3 gap-4 overflow-hidden">
+      <!-- Left: Owned Cars -->
+      <div class="overflow-y-auto scrollbar-thin space-y-2 pr-1">
+        <div class="text-xs font-bold text-slate-400 mb-1">보유 차량 (${saveData.ownedCars.length}대)</div>
+        ${saveData.ownedCars.map(id => {
+          const c = CARS_DB.find(x => x.id === id);
+          if (!c) return '';
+          const act = id === garageSelectedCarId;
+          return `
+            <button onclick="garageSelectedCarId='${id}'; openGarageModal();" class="w-full text-left p-2.5 rounded-xl border transition flex items-center gap-2 ${act ? 'bg-cyan-600/25 border-cyan-400' : 'bg-slate-900/75 border-slate-700 hover:border-slate-500'}">
+              <span class="w-3.5 h-3.5 rounded-full shrink-0" style="background:${getCarColor(id)}"></span>
+              <div class="min-w-0">
+                <div class="font-bold text-xs text-white truncate">${c.name}</div>
+                <div class="text-[10px] text-slate-400">${c.cls}</div>
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <!-- Right 2 Cols: Stats, Parts, Paint -->
+      <div class="md:col-span-2 overflow-y-auto scrollbar-thin space-y-4 pr-1">
+        <div class="bg-slate-900/80 border border-slate-700 rounded-2xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2.5">
+              <span class="w-6 h-6 rounded-full border-2 border-white/50" style="background:${curColor}"></span>
+              <div>
+                <div class="font-bold text-lg text-white">${car.name}</div>
+                <div class="text-xs text-cyan-300">${car.cls}</div>
+              </div>
+            </div>
+            <button onclick="selectedCarId='${car.id}'; closeModal(); showToast('대표 차량으로 선택됨!', 'bg-cyan-900/90 border-cyan-400', true);" class="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white">대표 차량 선택</button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div class="bg-slate-800/80 rounded-xl p-2 text-center"><div class="text-slate-400">속도</div><div class="font-black text-lg text-white">${stats.speed}</div></div>
+            <div class="bg-slate-800/80 rounded-xl p-2 text-center"><div class="text-slate-400">가속</div><div class="font-black text-lg text-white">${stats.accel}</div></div>
+            <div class="bg-slate-800/80 rounded-xl p-2 text-center"><div class="text-slate-400">핸들링</div><div class="font-black text-lg text-white">${stats.handling}</div></div>
+            <div class="bg-slate-800/80 rounded-xl p-2 text-center"><div class="text-slate-400">내구도</div><div class="font-black text-lg text-white">${stats.durability}</div></div>
+          </div>
+        </div>
+
+        <!-- Upgrade Parts Equip -->
+        <div class="bg-slate-900/80 border border-slate-700 rounded-2xl p-4">
+          <div class="font-bold text-sm text-orange-300 mb-2">🔧 업그레이드 파츠 장착</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            ${PARTS_DB.map(part => {
+              const isEq = equipped.includes(part.id);
+              const inv = saveData.ownedParts[part.id] || 0;
+              return `
+                <div class="bg-slate-800/75 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div class="font-bold text-xs text-white">${part.icon} ${part.name}</div>
+                    <div class="text-[10px] text-slate-300">${part.desc} · 인벤토리 ${inv}개</div>
+                  </div>
+                  ${isEq
+                    ? `<span class="px-2.5 py-1 rounded-lg bg-emerald-500/25 text-emerald-300 text-[11px] font-bold shrink-0">장착됨 ✓</span>`
+                    : `<button onclick="equipPart('${car.id}', '${part.id}')" ${inv <= 0 ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${inv > 0 ? 'bg-orange-600 hover:bg-orange-500 text-white' : 'bg-slate-700 text-slate-500 cursor-not-allowed'}">장착</button>`
+                  }
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <!-- Paint Application -->
+        <div class="bg-slate-900/80 border border-slate-700 rounded-2xl p-4">
+          <div class="font-bold text-sm text-cyan-300 mb-2">🎨 보유 페인트 도색 적용</div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="applyPaintToCar('${car.id}', '${car.color}')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded-full" style="background:${car.color}"></span> 순정 색상
+            </button>
+            ${saveData.ownedPaints.length === 0 ? `<span class="text-xs text-slate-400 py-1.5">자동차 상점 → 페인트 도색 탭에서 페인트를 구매하세요!</span>` : ''}
+            ${saveData.ownedPaints.map(pid => {
+              const p = PAINTS_DB.find(x => x.id === pid);
+              if (!p) return '';
+              return `
+                <button onclick="applyPaintToCar('${car.id}', '${p.hex}')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5 border ${curColor === p.hex ? 'border-yellow-400' : 'border-transparent'}">
+                  <span class="w-3.5 h-3.5 rounded-full" style="background:${p.hex}"></span> ${p.name}
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
+function equipPart(carId, partId) {
+  if ((saveData.ownedParts[partId] || 0) <= 0) return;
+  if (!saveData.carUpgrades[carId]) saveData.carUpgrades[carId] = [];
+  if (saveData.carUpgrades[carId].includes(partId)) return;
+  saveData.ownedParts[partId]--;
+  saveData.carUpgrades[carId].push(partId);
+  persistSave();
+  playBeep(760, 0.06);
+  showToast('⚡ 파츠 장착 완료!', 'bg-emerald-900/90 border-emerald-400', true);
+  openGarageModal();
+}
+
+function applyPaintToCar(carId, hex) {
+  saveData.carColors[carId] = hex;
+  persistSave();
+  playBeep(640, 0.05);
+  openGarageModal();
+}
+
+// --- QUEST SHOP MODAL (DAILY REWARD + MISSIONS) ---
+function openQuestModal() {
+  const today = new Date().toDateString();
+  const dailyDone = saveData.lastDailyClaim === today;
+
+  openModal(`
+    <div class="p-4 border-b border-slate-700 flex items-center justify-between">
+      <h3 class="font-racing text-2xl text-white">🏆 퀘스트 상점</h3>
+      <div class="flex items-center gap-3">
+        <span class="text-sm font-black text-yellow-300">🪙 ${saveData.points.toLocaleString()} PT</span>
+        <button onclick="closeModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold">닫기 ✕</button>
+      </div>
+    </div>
+    <div class="p-4 overflow-y-auto scrollbar-thin space-y-3">
+      <!-- Daily Reward -->
+      <div class="bg-gradient-to-r from-yellow-900/50 to-orange-900/50 border border-yellow-500/50 rounded-2xl p-4 flex items-center justify-between gap-3">
+        <div>
+          <div class="font-black text-base text-yellow-300">🎁 일일 출석 보상</div>
+          <div class="text-xs text-slate-200">매일 접속해서 레이싱 지원금 1,500 PT를 받으세요!</div>
+        </div>
+        <button onclick="claimDailyReward()" ${dailyDone ? 'disabled' : ''} class="px-4 py-2 rounded-xl text-xs font-black shrink-0 ${dailyDone ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'btn-racing text-white'}">
+          ${dailyDone ? '수령 완료 ✓' : '+1,500 PT 받기'}
+        </button>
+      </div>
+
+      <!-- Quests List -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        ${QUESTS_DB.map(q => {
+          const cur = Math.min(q.target, saveData.questProgress[q.key] || 0);
+          const done = cur >= q.target;
+          const claimed = saveData.claimedQuests.includes(q.id);
+          return `
+            <div class="bg-slate-900/85 border border-slate-700 rounded-2xl p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div class="font-bold text-sm text-white">${q.title}</div>
+                <div class="text-xs text-slate-400">${q.desc} (${cur}/${q.target})</div>
+                <div class="text-xs text-yellow-300 font-bold mt-1">보상: +${q.reward.toLocaleString()} PT</div>
+              </div>
+              <button onclick="claimQuest('${q.id}')" ${(!done || claimed) ? 'disabled' : ''} class="px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${claimed ? 'bg-emerald-500/20 text-emerald-300' : (done ? 'btn-blue text-white' : 'bg-slate-800 text-slate-500 cursor-not-allowed')}">
+                ${claimed ? '완료 ✓' : (done ? '보상 받기' : '진행 중')}
+              </button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `);
+}
+
+function claimDailyReward() {
+  const today = new Date().toDateString();
+  if (saveData.lastDailyClaim === today) return;
+  saveData.lastDailyClaim = today;
+  saveData.points += 1500;
+  persistSave();
+  playBeep(820, 0.09);
+  showToast('🎁 일일 보상 +1,500 PT 수령!', 'bg-yellow-900/90 border-yellow-400', true);
+  openQuestModal();
+}
+
+function claimQuest(qId) {
+  const q = QUESTS_DB.find(x => x.id === qId);
+  if (!q || saveData.claimedQuests.includes(qId)) return;
+  if ((saveData.questProgress[q.key] || 0) < q.target) return;
+  saveData.claimedQuests.push(qId);
+  saveData.points += q.reward;
+  persistSave();
+  playBeep(860, 0.09);
+  showToast(`🏆 퀘스트 완료! +${q.reward.toLocaleString()} PT`, 'bg-emerald-900/90 border-emerald-400', true);
+  openQuestModal();
+}
+
+// --- SETTINGS MODAL (MANUAL / AUTO TRANSMISSION & SOUND) ---
+function openSettingsModal() {
+  const isAT = saveData.settings.transmission === 'AT';
+  const soundOn = saveData.settings.sound;
+  openModal(`
+    <div class="p-4 border-b border-slate-700 flex items-center justify-between">
+      <h3 class="font-racing text-2xl text-white">⚙️ 게임 설정</h3>
+      <button onclick="closeModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold">닫기 ✕</button>
+    </div>
+    <div class="p-5 space-y-4">
+      <div class="bg-slate-900/80 border border-slate-700 rounded-2xl p-4 flex items-center justify-between">
+        <div>
+          <div class="font-bold text-white">변속기 모드 (기어)</div>
+          <div class="text-xs text-slate-400">수동(MT) 모드에서는 E(업)/Q(다운), Space(클러치)를 사용합니다.</div>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="setTransmissionSetting('AT')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${isAT ? 'bg-orange-500 text-white' : 'bg-slate-800 text-slate-300'}">자동 (AT)</button>
+          <button onclick="setTransmissionSetting('MT')" class="px-3.5 py-2 rounded-xl text-xs font-bold ${!isAT ? 'bg-orange-500 text-white' : 'bg-slate-800 text-slate-300'}">수동 (MT)</button>
+        </div>
+      </div>
+      <div class="bg-slate-900/80 border border-slate-700 rounded-2xl p-4 flex items-center justify-between">
+        <div>
+          <div class="font-bold text-white">엔진 및 충돌 효과음</div>
+          <div class="text-xs text-slate-400">실시간 합성 엔진음과 파츠 파손 효과음을 켜거나 끕니다.</div>
+        </div>
+        <button onclick="toggleSoundSetting()" class="px-4 py-2 rounded-xl text-xs font-bold ${soundOn ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-400'}">
+          ${soundOn ? '🔊 켜짐' : '🔇 꺼짐'}
+        </button>
+      </div>
+    </div>
+  `);
+}
+
+function setTransmissionSetting(mode) {
+  saveData.settings.transmission = mode;
+  persistSave();
+  playBeep(600, 0.05);
+  openSettingsModal();
+}
+
+function toggleSoundSetting() {
+  saveData.settings.sound = !saveData.settings.sound;
+  if (!saveData.settings.sound) updateEngineSound(0, false);
+  persistSave();
+  openSettingsModal();
+}
+
+// ============================================================================
+// 5. THREE.JS INITIALIZATION & CAMERA CONTROLS
+// ============================================================================
+function initThree() {
+  const canvas = document.getElementById('gameCanvas');
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0f172a);
+  scene.fog = new THREE.FogExp2(0x0f172a, 0.0014);
+
+  camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.3, 1400);
+  camera2 = new THREE.PerspectiveCamera(62, (window.innerWidth / 2) / window.innerHeight, 0.3, 1400);
+
+  ambLight = new THREE.AmbientLight(0xffffff, 0.55);
+  scene.add(ambLight);
+
+  dirLight = new THREE.DirectionalLight(0xfffbeb, 0.95);
+  dirLight.position.set(100, 140, 80);
+  scene.add(dirLight);
+
+  worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+
+  const coneGeo = new THREE.ConeGeometry(1.7, 9.2, 10, 1, true);
+  coneGeo.rotateX(Math.PI / 2);
+  sharedGeo = {
+    cone: coneGeo,
+    particle: new THREE.BoxGeometry(0.35, 0.35, 0.35)
+  };
+
+  // Mouse drag to orbit chase camera angle
+  window.addEventListener('mousedown', e => {
+    if (!isGameRunning || isPaused) return;
+    if (e.target.id === 'gameCanvas') {
+      isDraggingCam = true;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    }
+  });
+  window.addEventListener('mouseup', () => { isDraggingCam = false; });
+  window.addEventListener('mousemove', e => {
+    if (!isDraggingCam) return;
+    const dx = e.clientX - lastMouseX;
+    const dy = e.clientY - lastMouseY;
+    lastMouseX = e.clientX;
+    lastMouseY = e.clientY;
+    camYawOffset -= dx * 0.006;
+    camPitchOffset = THREE.MathUtils.clamp(camPitchOffset + dy * 0.003, -0.2, 0.8);
+  });
+
+  window.addEventListener('resize', onWindowResize);
+  // Build background showcase track for lobby
+  buildTrackWorld('lemans');
+}
+
+function onWindowResize() {
+  if (!renderer || !camera) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h);
+  if (currentMode === 'split2p' && isGameRunning) {
+    camera.aspect = (w / 2) / h;
+    camera2.aspect = (w / 2) / h;
+    camera2.updateProjectionMatrix();
+  } else {
+    camera.aspect = w / h;
+  }
+  camera.updateProjectionMatrix();
+}
+
+function clearWorld() {
+  while (worldGroup.children.length > 0) worldGroup.remove(worldGroup.children[0]);
+  cars.forEach(c => scene.remove(c.mesh));
+  debrisList.forEach(d => scene.remove(d.mesh));
+  particles.forEach(p => scene.remove(p.mesh));
+  if (rainSystem) { scene.remove(rainSystem); rainSystem = null; }
+  cars = [];
+  playerCar = null;
+  player2Car = null;
+  debrisList = [];
+  particles = [];
+  obstacles = [];
+  trackPoints = [];
+}
+
+// ============================================================================
+// 6. WORLD BUILDERS (LE MANS / DAYTONA / RALLY / FREE MAP / CITY MAP / RAIN)
+// ============================================================================
+function buildTrackWorld(mapId) {
+  clearWorld();
+  const mapInfo = MAPS_DB.find(m => m.id === mapId) || MAPS_DB[0];
+  trackRoadWidth = mapId === 'daytona' ? 28 : (mapId === 'rally' ? 20 : 24);
+
+  // Large ground plane
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(2400, 2400),
+    new THREE.MeshLambertMaterial({ color: mapInfo.groundColor })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -0.15;
+  worldGroup.add(ground);
+
+  // Define closed circuit control points
+  let ctrl = [];
+  if (mapId === 'daytona') {
+    ctrl = [
+      new THREE.Vector3(0, 0, -240),
+      new THREE.Vector3(240, 0, -220),
+      new THREE.Vector3(340, 0, -100),
+      new THREE.Vector3(340, 0, 100),
+      new THREE.Vector3(240, 0, 220),
+      new THREE.Vector3(0, 0, 240),
+      new THREE.Vector3(-240, 0, 220),
+      new THREE.Vector3(-340, 0, 100),
+      new THREE.Vector3(-340, 0, -100),
+      new THREE.Vector3(-240, 0, -220)
+    ];
+  } else if (mapId === 'rally') {
+    ctrl = [
+      new THREE.Vector3(0, 0, -220),
+      new THREE.Vector3(160, 0, -260),
+      new THREE.Vector3(270, 0, -140),
+      new THREE.Vector3(140, 0, -40),
+      new THREE.Vector3(290, 0, 90),
+      new THREE.Vector3(190, 0, 250),
+      new THREE.Vector3(20, 0, 170),
+      new THREE.Vector3(-130, 0, 260),
+      new THREE.Vector3(-270, 0, 130),
+      new THREE.Vector3(-170, 0, -10),
+      new THREE.Vector3(-260, 0, -160)
+    ];
+  } else {
+    // Le Mans 24h style long straight + curves
+    ctrl = [
+      new THREE.Vector3(0, 0, -280),
+      new THREE.Vector3(260, 0, -280),
+      new THREE.Vector3(370, 0, -180),
+      new THREE.Vector3(360, 0, 120),
+      new THREE.Vector3(240, 0, 260),
+      new THREE.Vector3(40, 0, 240),
+      new THREE.Vector3(-60, 0, 140),
+      new THREE.Vector3(-240, 0, 210),
+      new THREE.Vector3(-350, 0, 80),
+      new THREE.Vector3(-320, 0, -180),
+      new THREE.Vector3(-180, 0, -280)
+    ];
+  }
+
+  const curve = new THREE.CatmullRomCurve3(ctrl, true, 'catmullrom', 0.45);
+  const sampleCount = 130;
+  trackPoints = curve.getPoints(sampleCount);
+  trackPoints.pop(); // Remove duplicate closing point
+
+  // Compute mapBounds for minimap
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  trackPoints.forEach(p => {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  });
+  mapBounds = { minX: minX - 40, maxX: maxX + 40, minZ: minZ - 40, maxZ: maxZ + 40 };
+
+  // Build road ribbon mesh + red/white curbs
+  const roadVerts = [];
+  const halfW = trackRoadWidth * 0.5;
+  const n = trackPoints.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = trackPoints[i];
+    const p1 = trackPoints[(i + 1) % n];
+    const dir = p1.clone().sub(p0).normalize();
+    const perp = new THREE.Vector3(-dir.z, 0, dir.x);
+    const p2 = trackPoints[(i + 2) % n];
+    const dir2 = p2.clone().sub(p1).normalize();
+    const perp2 = new THREE.Vector3(-dir2.z, 0, dir2.x);
+
+    const a = p0.clone().addScaledVector(perp, halfW);
+    const b = p0.clone().addScaledVector(perp, -halfW);
+    const c = p1.clone().addScaledVector(perp2, halfW);
+    const d = p1.clone().addScaledVector(perp2, -halfW);
+
+    roadVerts.push(a.x, 0.02, a.z, b.x, 0.02, b.z, c.x, 0.02, c.z);
+    roadVerts.push(b.x, 0.02, b.z, d.x, 0.02, d.z, c.x, 0.02, c.z);
+
+    // Center dashed stripe every other segment
+    if (i % 2 === 0 && mapId !== 'rally') {
+      const mid = p0.clone().lerp(p1, 0.5);
+      const segLen = p0.distanceTo(p1);
+      const line = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 0.04, segLen * 0.55),
+        new THREE.MeshBasicMaterial({ color: 0xe2e8f0 })
+      );
+      line.position.set(mid.x, 0.04, mid.z);
+      line.rotation.y = Math.atan2(dir.x, dir.z);
+      worldGroup.add(line);
+    }
+
+    // Trackside trees & grandstands every 6 segments
+    if (i % 6 === 0) {
+      const side = (i % 12 === 0) ? 1 : -1;
+      const scPos = p0.clone().addScaledVector(perp, side * (halfW + 14));
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.8, 4.5, 6), new THREE.MeshLambertMaterial({ color: 0x5c3a21 }));
+      trunk.position.set(scPos.x, 2.25, scPos.z);
+      const leaves = new THREE.Mesh(new THREE.ConeGeometry(3.8, 9, 7), new THREE.MeshLambertMaterial({ color: mapId === 'rally' ? 0x166534 : 0x15803d }));
+      leaves.position.set(scPos.x, 8, scPos.z);
+      worldGroup.add(trunk, leaves);
+    }
+  }
+
+  const roadGeo = new THREE.BufferGeometry();
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadVerts, 3));
+  roadGeo.computeVertexNormals();
+  const roadMesh = new THREE.Mesh(roadGeo, new THREE.MeshLambertMaterial({ color: mapInfo.roadColor, side: THREE.DoubleSide }));
+  worldGroup.add(roadMesh);
+
+  // Start / Finish Gantry Arch at trackPoints[0]
+  const sp0 = trackPoints[0], sp1 = trackPoints[1];
+  const sAngle = Math.atan2(sp1.x - sp0.x, sp1.z - sp0.z);
+  const arch = new THREE.Group();
+  arch.position.set(sp0.x, 0, sp0.z);
+  arch.rotation.y = sAngle;
+  const pillarMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+  const pL = new THREE.Mesh(new THREE.BoxGeometry(1.4, 11, 1.4), pillarMat); pL.position.set(-halfW - 1, 5.5, 0);
+  const pR = new THREE.Mesh(new THREE.BoxGeometry(1.4, 11, 1.4), pillarMat); pR.position.set(halfW + 1, 5.5, 0);
+  const topBar = new THREE.Mesh(new THREE.BoxGeometry(trackRoadWidth + 4, 2.4, 1.8), new THREE.MeshLambertMaterial({ color: 0xef4444 }));
+  topBar.position.set(0, 10.5, 0);
+  const checker = new THREE.Mesh(new THREE.BoxGeometry(trackRoadWidth, 0.08, 3.2), new THREE.MeshBasicMaterial({ color: 0xf8fafc }));
+  checker.position.set(0, 0.05, 0);
+  arch.add(pL, pR, topBar, checker);
+  worldGroup.add(arch);
+}
+
+function buildFreeMap() {
+  clearWorld();
+  mapBounds = { minX: -220, maxX: 220, minZ: -220, maxZ: 220 };
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(500, 500),
+    new THREE.MeshLambertMaterial({ color: 0x334155 })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  worldGroup.add(floor);
+
+  const grid = new THREE.GridHelper(480, 48, 0xf97316, 0x475569);
+  grid.position.y = 0.04;
+  worldGroup.add(grid);
+
+  // Jump Ramps
+  const rampMat = new THREE.MeshLambertMaterial({ color: 0xf97316 });
+  [
+    { x: 0, z: -55 }, { x: 55, z: -30 }, { x: -55, z: -30 }, { x: 0, z: 65 }
+  ].forEach(r => {
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(14, 2.2, 16), rampMat);
+    ramp.position.set(r.x, 0.8, r.z);
+    ramp.rotation.x = -0.18;
+    worldGroup.add(ramp);
+    obstacles.push({ type: 'ramp', x: r.x, z: r.z, rx: 7, rz: 8 });
+  });
+
+  // Crash Test Concrete Walls & Slalom Pillars
+  const wallMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+  [
+    { x: 0, z: -130, rx: 14, rz: 2 },
+    { x: 95, z: 0, rx: 2, rz: 14 },
+    { x: -95, z: 0, rx: 2, rz: 14 },
+    { x: -30, z: -90, rx: 2.5, rz: 2.5 },
+    { x: 30, z: -90, rx: 2.5, rz: 2.5 }
+  ].forEach(w => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w.rx * 2, 5, w.rz * 2), wallMat);
+    m.position.set(w.x, 2.5, w.z);
+    worldGroup.add(m);
+    obstacles.push({ type: 'wall', x: w.x, z: w.z, rx: w.rx, rz: w.rz });
+  });
+}
+
+function buildCityMap() {
+  clearWorld();
+  mapBounds = { minX: -250, maxX: 250, minZ: -250, maxZ: 250 };
+
+  const base = new THREE.Mesh(
+    new THREE.PlaneGeometry(600, 600),
+    new THREE.MeshLambertMaterial({ color: 0x1e293b })
+  );
+  base.rotation.x = -Math.PI / 2;
+  worldGroup.add(base);
+
+  // City Grid Avenues
+  const roadMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+  for (let i = -2; i <= 2; i++) {
+    const offset = i * 80;
+    const rH = new THREE.Mesh(new THREE.PlaneGeometry(520, 18), roadMat);
+    rH.rotation.x = -Math.PI / 2; rH.position.set(0, 0.03, offset);
+    const rV = new THREE.Mesh(new THREE.PlaneGeometry(18, 520), roadMat);
+    rV.rotation.x = -Math.PI / 2; rV.position.set(offset, 0.04, 0);
+    worldGroup.add(rH, rV);
+  }
+
+  // City Skyscrapers inside each city block
+  const bColors = [0x3b82f6, 0x6366f1, 0x0ea5e9, 0x475569, 0x64748b, 0x1e40af];
+  for (let gx = -2; gx <= 1; gx++) {
+    for (let gz = -2; gz <= 1; gz++) {
+      const cx = gx * 80 + 40;
+      const cz = gz * 80 + 40;
+      const h = 24 + Math.abs((gx * 13 + gz * 29) % 45);
+      const col = bColors[Math.abs(gx * 3 + gz * 5) % bColors.length];
+      const bldg = new THREE.Mesh(new THREE.BoxGeometry(46, h, 46), new THREE.MeshLambertMaterial({ color: col }));
+      bldg.position.set(cx, h / 2, cz);
+      worldGroup.add(bldg);
+      obstacles.push({ type: 'wall', x: cx, z: cz, rx: 23, rz: 23 });
+    }
+  }
+}
+
+function buildRainSystem() {
+  if (rainSystem) { scene.remove(rainSystem); rainSystem = null; }
+  if (!currentWeather.rain) return;
+  const count = currentWeather.id === 'storm' ? 1200 : 650;
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    pos[i * 3] = (Math.random() - 0.5) * 160;
+    pos[i * 3 + 1] = Math.random() * 55;
+    pos[i * 3 + 2] = (Math.random() - 0.5) * 160;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({ color: 0xbae6fd, size: 0.45, transparent: true, opacity: 0.65 });
+  rainSystem = new THREE.Points(geo, mat);
+  scene.add(rainSystem);
+}
+
+function updateRain(dt) {
+  if (!rainSystem || !playerCar) return;
+  rainSystem.position.set(playerCar.mesh.position.x, 0, playerCar.mesh.position.z);
+  const pos = rainSystem.geometry.attributes.position.array;
+  for (let i = 1; i < pos.length; i += 3) {
+    pos[i] -= 48 * dt;
+    if (pos[i] < 0) pos[i] = 55;
+  }
+  rainSystem.geometry.attributes.position.needsUpdate = true;
+}
+
+// ============================================================================
+// 7. 3D CAR BUILDER (UNIQUE PER-CLASS & PER-CAR DESIGNS + BEAMNG PARTS)
+// ============================================================================
+function hashCarString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function getCarDesignTraits(carData, paintHex) {
+  const n = carData.name.toLowerCase();
+  const h1 = hashCarString(carData.id);
+  const h2 = hashCarString(carData.name + '_v2');
+  const h3 = hashCarString(carData.cls + '_' + carData.name);
+
+  // Pick a contrasting motorsport accent color per car
+  const accentPalette = [0xf8fafc, 0x111827, 0xfacc15, 0xef4444, 0x06b6d4, 0xf97316, 0x22c55e, 0xe2e8f0];
+  const baseCol = new THREE.Color(paintHex);
+  const baseLum = baseCol.r * 0.299 + baseCol.g * 0.587 + baseCol.b * 0.114;
+  let accentHex = accentPalette[h1 % accentPalette.length];
+  if (baseLum > 0.72 && (accentHex === 0xf8fafc || accentHex === 0xe2e8f0)) accentHex = 0x111827;
+  if (baseLum < 0.22 && accentHex === 0x111827) accentHex = 0xfacc15;
+
+  const rimPalette = [0xe2e8f0, 0xfacc15, 0x1e293b, 0xb45309, 0x94a3b8, 0xf8fafc, 0xef4444];
+  const helmetPalette = [0xef4444, 0xfacc15, 0x38bdf8, 0x22c55e, 0xf97316, 0xa855f7, 0xffffff];
+
+  return {
+    liveryStyle: h1 % 5,        // 0: twin stripes, 1: wide center, 2: carbon hood/roof, 3: side accent, 4: nose band
+    headlightStyle: h2 % 4,     // 0: slim LED, 1: twin round, 2: vertical/angled, 3: full lightbar
+    wingVariant: h3 % 3,        // 0..2 wing height/endplate variation
+    exhaustStyle: (h1 >> 3) % 3,// 0: twin, 1: quad, 2: center
+    accentHex,
+    rimHex: rimPalette[h2 % rimPalette.length],
+    helmetHex: helmetPalette[h3 % helmetPalette.length],
+    lenMod: 0.96 + ((h1 % 11) / 100),   // 0.96 ~ 1.06
+    widMod: 0.96 + ((h2 % 9) / 100),    // 0.96 ~ 1.04
+    isTruck: /truck|tundra|f-150|silverado/.test(n),
+    isSuperbird: /superbird/.test(n),
+    isSpeedtail: /speedtail/.test(n),
+    isApollo: /apollo/.test(n),
+    isPeugeot9x8: /9x8/.test(n),
+    isValkyrie: /valkyrie|bolide|jesko|chiron/.test(n),
+    isClassicF1: /mp4\/4|lotus 79|fw14b|f2004/.test(n),
+    isClassicRally: /stratos|037|quattro|delta|205|renault 5|celica|escort/.test(n)
+  };
+}
+
+function createDetailedWheel(radius, width, rimHex, opts = {}) {
+  const wGroup = new THREE.Group();
+  const tireMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+  const rimMat = new THREE.MeshLambertMaterial({ color: rimHex });
+  const hubMat = new THREE.MeshLambertMaterial({ color: opts.caliperHex || 0xef4444 });
+
+  const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 14);
+  tireGeo.rotateZ(Math.PI / 2);
+  wGroup.add(new THREE.Mesh(tireGeo, tireMat));
+
+  // Sidewall motorsport ring (NASCAR yellow ring or F1 Pirelli colored stripe)
+  if (opts.ringHex) {
+    const ringGeo = new THREE.CylinderGeometry(radius * 0.84, radius * 0.84, width + 0.015, 14);
+    ringGeo.rotateZ(Math.PI / 2);
+    wGroup.add(new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: opts.ringHex })));
+  }
+
+  // Rim face / aero cover (e.g. McLaren Speedtail front aero wheel cover)
+  const rimRadius = opts.aeroCover ? radius * 0.78 : radius * 0.62;
+  const rimGeo = new THREE.CylinderGeometry(rimRadius, rimRadius, width + 0.03, 12);
+  rimGeo.rotateZ(Math.PI / 2);
+  wGroup.add(new THREE.Mesh(rimGeo, opts.aeroCover ? new THREE.MeshLambertMaterial({ color: 0x1e293b }) : rimMat));
+
+  if (!opts.aeroCover) {
+    const spoke1 = new THREE.Mesh(new THREE.BoxGeometry(width + 0.05, radius * 1.15, 0.08), rimMat);
+    const spoke2 = new THREE.Mesh(new THREE.BoxGeometry(width + 0.05, 0.08, radius * 1.15), rimMat);
+    const hub = new THREE.Mesh(new THREE.BoxGeometry(width + 0.07, 0.16, 0.16), hubMat);
+    wGroup.add(spoke1, spoke2, hub);
+  }
+  return wGroup;
+}
+
+function addLiveryAccent(parent, style, accentMat, w, y, zStart, zEnd) {
+  const len = Math.abs(zEnd - zStart);
+  const zMid = (zStart + zEnd) * 0.5;
+  if (style === 0) {
+    // Classic twin racing stripes
+    const sL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, len), accentMat);
+    sL.position.set(-0.22, y, zMid);
+    const sR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, len), accentMat);
+    sR.position.set(0.22, y, zMid);
+    parent.add(sL, sR);
+  } else if (style === 1) {
+    // Bold single center racing stripe
+    const sC = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.03, len), accentMat);
+    sC.position.set(0, y, zMid);
+    parent.add(sC);
+  } else if (style === 4) {
+    // Motorsport nose band
+    const band = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, 0.035, 0.45), accentMat);
+    band.position.set(0, y, zStart + 0.35);
+    parent.add(band);
+  }
+}
+
+function addExhausts(parent, style, zPos, yPos) {
+  const pipeMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+  const pipeGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.28, 8);
+  pipeGeo.rotateX(Math.PI / 2);
+  const positions = style === 1
+    ? [-0.55, -0.35, 0.35, 0.55]
+    : (style === 2 ? [-0.14, 0, 0.14] : [-0.45, 0.45]);
+  positions.forEach(px => {
+    const p = new THREE.Mesh(pipeGeo, pipeMat);
+    p.position.set(px, yPos, zPos);
+    parent.add(p);
+  });
+}
+
+function buildCarMesh(carData, paintHex) {
+  const group = new THREE.Group();
+  const tr = getCarDesignTraits(carData, paintHex);
+
+  const bodyMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(paintHex) });
+  const accentMat = new THREE.MeshLambertMaterial({ color: tr.accentHex });
+  const carbonMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
+  const darkMetalMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+  const chromeMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+  const engineMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+  const glassMat = new THREE.MeshLambertMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.52 });
+  const darkGlassMat = new THREE.MeshLambertMaterial({ color: 0x0f172a, transparent: true, opacity: 0.78 });
+
+  // Light materials (updated dynamically by L / Z / C keys)
+  const hlMat = new THREE.MeshBasicMaterial({ color: 0x475569 });
+  const tlMat = new THREE.MeshBasicMaterial({ color: 0x7f1d1d });
+  const blLMat = new THREE.MeshBasicMaterial({ color: 0x451a03 });
+  const blRMat = new THREE.MeshBasicMaterial({ color: 0x451a03 });
+
+  const cls = carData.cls;
+  let leftDoor, rightDoor, roof, hood, engineBlock, frontBumper, rearWing;
+  let wheelFL, wheelFR, wheelRL, wheelRR;
+  let lightZFront = -2.15, lightZRear = 2.15, lightY = 0.62, lightX = 0.65;
+
+  // ==========================================================
+  // CLASS 1: F1 (OPEN-WHEEL FORMULA MONOCOQUE + HALO + HELMET)
+  // ==========================================================
+  if (cls === 'F1') {
+    const L = tr.lenMod;
+    // Narrow monocoque tub & floor plank
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.1, 3.6 * L), carbonMat);
+    floor.position.set(0, 0.24, 0.15);
+    const mono = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 3.1 * L), bodyMat);
+    mono.position.set(0, 0.5, 0.2);
+    const noseMid = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 1.45 * L), bodyMat);
+    noseMid.position.set(0, 0.42, -1.65 * L);
+    const cockpitRim = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.18, 1.0), carbonMat);
+    cockpitRim.position.set(0, 0.74, 0.05);
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), new THREE.MeshLambertMaterial({ color: tr.helmetHex }));
+    helmet.position.set(0, 0.92, 0.15);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.1, 0.22), darkGlassMat);
+    visor.position.set(0, 0.94, -0.02);
+    // Suspension wishbones
+    const suspF = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.07, 0.18), carbonMat);
+    suspF.position.set(0, 0.44, -1.6 * L);
+    const suspR = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.22), carbonMat);
+    suspR.position.set(0, 0.46, 1.45 * L);
+    group.add(floor, mono, noseMid, cockpitRim, helmet, visor, suspF, suspR);
+
+    // Sidepods as detachable leftDoor / rightDoor
+    leftDoor = new THREE.Group();
+    leftDoor.position.set(-0.62, 0.52, 0.45);
+    const spL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.42, 1.75), bodyMat);
+    const inL = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.28, 0.12), carbonMat); inL.position.set(0, 0.02, -0.86);
+    const stL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 1.4), accentMat); stL.position.set(0, 0.06, 0.05);
+    leftDoor.add(spL, inL, stL);
+
+    rightDoor = new THREE.Group();
+    rightDoor.position.set(0.62, 0.52, 0.45);
+    const spR = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.42, 1.75), bodyMat);
+    const inR = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.28, 0.12), carbonMat); inR.position.set(0, 0.02, -0.86);
+    const stR = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 1.4), accentMat); stR.position.set(0, 0.06, 0.05);
+    rightDoor.add(spR, inR, stR);
+
+    // Roof = Halo + Airbox Intake + T-Cam
+    roof = new THREE.Group();
+    roof.position.set(0, 1.02, 0.48);
+    const airbox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.42, 0.95), bodyMat);
+    const airInlet = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.22, 0.12), carbonMat); airInlet.position.set(0, 0.08, -0.46);
+    const tCam = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.05, 0.08), accentMat); tCam.position.set(0, 0.3, -0.15);
+    const haloArc = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.06, 0.65), carbonMat); haloArc.position.set(0, -0.02, -0.58);
+    const haloPillar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.08), carbonMat); haloPillar.position.set(0, -0.14, -0.88);
+    roof.add(airbox, airInlet, tCam, haloArc, haloPillar);
+
+    // Hood = Tapered Front Nose Cover
+    hood = new THREE.Group();
+    hood.position.set(0, 0.56, -1.45 * L);
+    const noseTop = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.12, 1.55 * L), tr.liveryStyle === 2 ? carbonMat : bodyMat);
+    const noseStripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 1.4 * L), accentMat);
+    hood.add(noseTop, noseStripe);
+
+    // Engine Block (rear mid-mounted hybrid V6)
+    engineBlock = new THREE.Group();
+    engineBlock.position.set(0, 0.56, 1.2);
+    engineBlock.add(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.44, 1.05), engineMat));
+    const exhPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.4, 8), chromeMat);
+    exhPipe.rotation.x = Math.PI / 2; exhPipe.position.set(0, -0.05, 0.65);
+    engineBlock.add(exhPipe);
+
+    // Front Bumper = Wide Multi-Element F1 Front Wing
+    frontBumper = new THREE.Group();
+    frontBumper.position.set(0, 0.24, -2.38 * L);
+    const fwMain = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.08, 0.5), carbonMat);
+    const fwFlap = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.07, 0.22), accentMat); fwFlap.position.set(0, 0.09, 0.1);
+    const fwEndL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.56), bodyMat); fwEndL.position.set(-1.05, 0.12, 0);
+    const fwEndR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.56), bodyMat); fwEndR.position.set(1.05, 0.12, 0);
+    frontBumper.add(fwMain, fwFlap, fwEndL, fwEndR);
+
+    // Rear Wing = Tall Narrow F1 DRS Wing
+    rearWing = new THREE.Group();
+    const rwW = tr.isClassicF1 ? 1.55 : 1.24;
+    const rwH = 1.1 + tr.wingVariant * 0.08;
+    rearWing.position.set(0, rwH, 2.02 * L);
+    const rwMain = new THREE.Mesh(new THREE.BoxGeometry(rwW, 0.08, 0.42), carbonMat);
+    const rwDrs = new THREE.Mesh(new THREE.BoxGeometry(rwW - 0.06, 0.08, 0.22), accentMat); rwDrs.position.set(0, 0.16, 0.08);
+    const rwEndL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.56, 0.56), bodyMat); rwEndL.position.set(-rwW * 0.5, -0.05, 0);
+    const rwEndR = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.56, 0.56), bodyMat); rwEndR.position.set(rwW * 0.5, -0.05, 0);
+    const rwPylon = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.58, 0.24), carbonMat); rwPylon.position.set(0, -0.32, 0);
+    rearWing.add(rwMain, rwDrs, rwEndL, rwEndR, rwPylon);
+
+    // F1 Open Wheels (Pirelli colored ring!)
+    const f1Ring = [0xef4444, 0xfacc15, 0xf8fafc][tr.wingVariant];
+    wheelFL = createDetailedWheel(0.41, 0.38, tr.rimHex, { ringHex: f1Ring }); wheelFL.position.set(-1.04, 0.41, -1.6 * L);
+    wheelFR = createDetailedWheel(0.41, 0.38, tr.rimHex, { ringHex: f1Ring }); wheelFR.position.set(1.04, 0.41, -1.6 * L);
+    wheelRL = createDetailedWheel(0.45, 0.48, tr.rimHex, { ringHex: f1Ring }); wheelRL.position.set(-1.08, 0.45, 1.45 * L);
+    wheelRR = createDetailedWheel(0.45, 0.48, tr.rimHex, { ringHex: f1Ring }); wheelRR.position.set(1.08, 0.45, 1.45 * L);
+
+    lightZFront = -2.25 * L; lightZRear = 2.08 * L; lightY = 0.48; lightX = 0.22;
+
+  // ==========================================================
+  // CLASS 2: 르망 24시 (LMP / LMH PROTOTYPE + SHARK FIN)
+  // ==========================================================
+  } else if (cls === '르망 24시') {
+    const L = tr.lenMod, W = tr.widMod;
+    // Ultra-low wide endurance tub + sculpted fender pontoons
+    const baseTub = new THREE.Mesh(new THREE.BoxGeometry(1.98 * W, 0.36, 4.55 * L), carbonMat);
+    baseTub.position.set(0, 0.34, 0);
+    const bodyCore = new THREE.Mesh(new THREE.BoxGeometry(1.86 * W, 0.36, 4.35 * L), bodyMat);
+    bodyCore.position.set(0, 0.56, 0.05);
+    // Raised endurance front wheel arches
+    const archFL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.32, 1.35), bodyMat); archFL.position.set(-0.74 * W, 0.78, -1.35 * L);
+    const archFR = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.32, 1.35), bodyMat); archFR.position.set(0.74 * W, 0.78, -1.35 * L);
+    const archRL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 1.45), bodyMat); archRL.position.set(-0.74 * W, 0.8, 1.35 * L);
+    const archRR = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 1.45), bodyMat); archRR.position.set(0.74 * W, 0.8, 1.35 * L);
+    // Narrow teardrop LMP canopy
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.06 * W, 0.44, 1.65), darkGlassMat);
+    canopy.position.set(0, 0.94, -0.15);
+    // Rear endurance diffuser
+    const diff = new THREE.Mesh(new THREE.BoxGeometry(1.72 * W, 0.26, 0.45), carbonMat);
+    diff.position.set(0, 0.28, 2.2 * L);
+    group.add(baseTub, bodyCore, archFL, archFR, archRL, archRR, canopy, diff);
+    addLiveryAccent(group, tr.liveryStyle, accentMat, 1.86 * W, 0.76, -2.0 * L, 2.0 * L);
+    addExhausts(group, tr.exhaustStyle, 2.28 * L, 0.46);
+
+    // Doors = Sculpted LMP side pods with endurance number plates
+    leftDoor = new THREE.Group(); leftDoor.position.set(-0.98 * W, 0.58, 0.05);
+    leftDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.46, 1.75), bodyMat));
+    const numL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.26, 0.6), accentMat); leftDoor.add(numL);
+
+    rightDoor = new THREE.Group(); rightDoor.position.set(0.98 * W, 0.58, 0.05);
+    rightDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.46, 1.75), bodyMat));
+    const numR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.26, 0.6), accentMat); rightDoor.add(numR);
+
+    // Roof = Teardrop Roof + Roof Scoop + Iconic Le Mans Shark Fin!
+    roof = new THREE.Group(); roof.position.set(0, 1.18, 0.25);
+    const rTop = new THREE.Mesh(new THREE.BoxGeometry(0.96 * W, 0.12, 1.15), tr.liveryStyle === 2 ? carbonMat : bodyMat); rTop.position.set(0, 0, -0.38);
+    const rScoop = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.22, 0.55), accentMat); rScoop.position.set(0, 0.14, -0.2);
+    const sharkFin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.46, 1.65), accentMat); sharkFin.position.set(0, -0.05, 0.85);
+    roof.add(rTop, rScoop, sharkFin);
+
+    // Hood = Low sculpted nose cone
+    hood = new THREE.Group(); hood.position.set(0, 0.72, -1.45 * L);
+    hood.add(new THREE.Mesh(new THREE.BoxGeometry(0.95 * W, 0.16, 1.35), tr.liveryStyle === 2 ? carbonMat : bodyMat));
+
+    // Engine Block (rear mid-mounted)
+    engineBlock = new THREE.Group(); engineBlock.position.set(0, 0.65, 1.15);
+    engineBlock.add(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.45, 1.15), engineMat));
+    const cover = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 1.0), accentMat); cover.position.y = 0.25;
+    engineBlock.add(cover);
+
+    // Front Bumper = Deep LMP Carbon Splitter
+    frontBumper = new THREE.Group(); frontBumper.position.set(0, 0.26, -2.26 * L);
+    frontBumper.add(new THREE.Mesh(new THREE.BoxGeometry(2.04 * W, 0.12, 0.52), carbonMat));
+    const diveL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.35), accentMat); diveL.position.set(-0.98 * W, 0.16, 0.05);
+    const diveR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.35), accentMat); diveR.position.set(0.98 * W, 0.16, 0.05);
+    frontBumper.add(diveL, diveR);
+
+    // Rear Wing (Peugeot 9X8 gets iconic wingless twin vertical fins!)
+    rearWing = new THREE.Group();
+    rearWing.position.set(0, 1.12, 2.08 * L);
+    if (tr.isPeugeot9x8) {
+      const fL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 0.75), accentMat); fL.position.set(-0.78 * W, -0.1, -0.1);
+      const fR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.42, 0.75), accentMat); fR.position.set(0.78 * W, -0.1, -0.1);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(1.7 * W, 0.08, 0.22), carbonMat); lip.position.set(0, -0.22, 0.1);
+      rearWing.add(fL, fR, lip);
+    } else {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(1.98 * W, 0.1, 0.44), carbonMat);
+      const endL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.65), accentMat); endL.position.set(-0.98 * W, -0.12, 0);
+      const endR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.65), accentMat); endR.position.set(0.98 * W, -0.12, 0);
+      const pyL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.26), carbonMat); pyL.position.set(-0.42, -0.26, 0);
+      const pyR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.26), carbonMat); pyR.position.set(0.42, -0.26, 0);
+      rearWing.add(blade, endL, endR, pyL, pyR);
+    }
+
+    wheelFL = createDetailedWheel(0.42, 0.36, tr.rimHex); wheelFL.position.set(-0.98 * W, 0.42, -1.38 * L);
+    wheelFR = createDetailedWheel(0.42, 0.36, tr.rimHex); wheelFR.position.set(0.98 * W, 0.42, -1.38 * L);
+    wheelRL = createDetailedWheel(0.44, 0.42, tr.rimHex); wheelRL.position.set(-1.0 * W, 0.44, 1.38 * L);
+    wheelRR = createDetailedWheel(0.44, 0.42, tr.rimHex); wheelRR.position.set(1.0 * W, 0.44, 1.38 * L);
+
+    lightZFront = -2.24 * L; lightZRear = 2.24 * L; lightY = 0.72; lightX = 0.74 * W;
+
+  // ==========================================================
+  // CLASS 3: 하이퍼카 (WEDGE EXOTIC / SPEEDTAIL / APOLLO EVO)
+  // ==========================================================
+  } else if (cls === '하이퍼카') {
+    const L = tr.isSpeedtail ? 1.14 : tr.lenMod;
+    const W = tr.widMod;
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.94 * W, 0.44, 4.35 * L), bodyMat);
+    chassis.position.set(0, 0.48, 0);
+    // Low carbon side skirts
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(2.02 * W, 0.14, 3.8 * L), carbonMat);
+    skirt.position.set(0, 0.26, 0);
+    // Sleek exotic forward-shifted teardrop cabin
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.36 * W, 0.44, 1.65), darkGlassMat);
+    cabin.position.set(0, 0.9, -0.18);
+    // Sloped transparent mid-engine deck
+    const rearDeck = new THREE.Mesh(new THREE.BoxGeometry(1.52 * W, 0.24, 1.45 * L), glassMat);
+    rearDeck.position.set(0, 0.8, 1.25 * L);
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.76 * W, 0.26, 0.38), carbonMat);
+    diffuser.position.set(0, 0.28, 2.15 * L);
+    group.add(chassis, skirt, cabin, rearDeck, diffuser);
+    addLiveryAccent(group, tr.liveryStyle, accentMat, 1.9 * W, 0.72, -2.0 * L, 1.95 * L);
+    addExhausts(group, tr.isApollo ? 2 : tr.exhaustStyle, 2.2 * L, 0.42);
+
+    // Side doors with sculpted deep air-intake scoops
+    leftDoor = new THREE.Group(); leftDoor.position.set(-0.98 * W, 0.56, 0.1);
+    leftDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.46, 1.65), bodyMat));
+    const intakeL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.32, 0.55), carbonMat); intakeL.position.set(-0.02, 0, 0.48);
+    leftDoor.add(intakeL);
+
+    rightDoor = new THREE.Group(); rightDoor.position.set(0.98 * W, 0.56, 0.1);
+    rightDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.46, 1.65), bodyMat));
+    const intakeR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.32, 0.55), carbonMat); intakeR.position.set(0.02, 0, 0.48);
+    rightDoor.add(intakeR);
+
+    // Roof (Valkyrie/Bolide/Jesko get a roof snorkel!)
+    roof = new THREE.Group(); roof.position.set(0, 1.14, -0.12);
+    roof.add(new THREE.Mesh(new THREE.BoxGeometry(1.22 * W, 0.12, 1.25), tr.liveryStyle === 2 ? carbonMat : bodyMat));
+    if (tr.isValkyrie || tr.isApollo) {
+      const snk = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.2, 0.75), carbonMat); snk.position.set(0, 0.14, 0.25);
+      roof.add(snk);
+    }
+
+    // Hood = Steep exotic wedge nose
+    hood = new THREE.Group(); hood.position.set(0, 0.72, -1.35 * L);
+    const hSlab = new THREE.Mesh(new THREE.BoxGeometry(1.68 * W, 0.14, 1.35 * L), tr.liveryStyle === 2 ? carbonMat : bodyMat);
+    hSlab.rotation.x = 0.12;
+    hood.add(hSlab);
+
+    // Engine Block (V12 with accent valve covers visible under glass!)
+    engineBlock = new THREE.Group(); engineBlock.position.set(0, 0.68, 1.18 * L);
+    engineBlock.add(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.36, 1.05), engineMat));
+    const bankL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.92), accentMat); bankL.position.set(-0.28, 0.2, 0);
+    const bankR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.92), accentMat); bankR.position.set(0.28, 0.2, 0);
+    engineBlock.add(bankL, bankR);
+
+    // Front Bumper = Aggressive Exotic Splitter
+    frontBumper = new THREE.Group(); frontBumper.position.set(0, 0.28, -2.22 * L);
+    frontBumper.add(new THREE.Mesh(new THREE.BoxGeometry(1.98 * W, 0.16, 0.42), carbonMat));
+    const lipAccent = new THREE.Mesh(new THREE.BoxGeometry(1.96 * W, 0.06, 0.44), accentMat); lipAccent.position.y = -0.06;
+    frontBumper.add(lipAccent);
+
+    // Rear Wing (Apollo Evo X-Fins / Speedtail sleek twin-blade / Active Hyper Wing)
+    rearWing = new THREE.Group();
+    rearWing.position.set(0, tr.isSpeedtail ? 0.88 : 1.12, 2.02 * L);
+    if (tr.isApollo) {
+      const fin1 = new THREE.Mesh(new THREE.BoxGeometry(1.98 * W, 0.1, 0.45), carbonMat); fin1.rotation.z = 0.24;
+      const fin2 = new THREE.Mesh(new THREE.BoxGeometry(1.98 * W, 0.1, 0.45), accentMat); fin2.rotation.z = -0.24;
+      const spine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 1.1), accentMat); spine.position.set(0, -0.08, -0.25);
+      rearWing.add(fin1, fin2, spine);
+    } else if (tr.isSpeedtail) {
+      const tailExt = new THREE.Mesh(new THREE.BoxGeometry(1.65 * W, 0.14, 0.72), bodyMat);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(1.66 * W, 0.06, 0.22), accentMat); trim.position.set(0, 0.08, 0.22);
+      rearWing.add(tailExt, trim);
+    } else {
+      const rw = new THREE.Mesh(new THREE.BoxGeometry(1.88 * W, 0.1, 0.42), carbonMat);
+      const sL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.24), darkMetalMat); sL.position.set(-0.55, -0.22, 0);
+      const sR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.24), darkMetalMat); sR.position.set(0.55, -0.22, 0);
+      const eL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.48), accentMat); eL.position.set(-0.94 * W, 0, 0);
+      const eR = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.48), accentMat); eR.position.set(0.94 * W, 0, 0);
+      rearWing.add(rw, sL, sR, eL, eR);
+    }
+
+    wheelFL = createDetailedWheel(0.41, 0.34, tr.rimHex, { aeroCover: tr.isSpeedtail }); wheelFL.position.set(-0.98 * W, 0.41, -1.35 * L);
+    wheelFR = createDetailedWheel(0.41, 0.34, tr.rimHex, { aeroCover: tr.isSpeedtail }); wheelFR.position.set(0.98 * W, 0.41, -1.35 * L);
+    wheelRL = createDetailedWheel(0.44, 0.42, tr.rimHex); wheelRL.position.set(-1.0 * W, 0.44, 1.38 * L);
+    wheelRR = createDetailedWheel(0.44, 0.42, tr.rimHex); wheelRR.position.set(1.0 * W, 0.44, 1.38 * L);
+
+    lightZFront = -2.18 * L; lightZRear = 2.18 * L; lightY = 0.62; lightX = 0.68 * W;
+
+  // ==========================================================
+  // CLASS 4: 나스카 (MUSCULAR STOCK CAR / PICKUP TRUCK / SUPERBIRD)
+  // ==========================================================
+  } else if (cls === '나스카') {
+    const L = tr.lenMod, W = tr.widMod;
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.94 * W, 0.6, 4.45 * L), bodyMat);
+    chassis.position.set(0, 0.56, 0);
+    group.add(chassis);
+
+    if (tr.isTruck) {
+      // NASCAR Pickup Truck Cab + Open Cargo Bed!
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(1.66 * W, 0.62, 1.4), glassMat);
+      cab.position.set(0, 1.14, -0.35);
+      const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(1.62 * W, 0.1, 1.65), carbonMat);
+      bedFloor.position.set(0, 0.72, 1.25 * L);
+      const wallL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.32, 1.75), bodyMat); wallL.position.set(-0.88 * W, 0.96, 1.25 * L);
+      const wallR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.32, 1.75), bodyMat); wallR.position.set(0.88 * W, 0.96, 1.25 * L);
+      group.add(cab, bedFloor, wallL, wallR);
+    } else {
+      // Stock car fastback cabin with racing window net
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.56 * W, 0.52, 1.85), glassMat);
+      cabin.position.set(0, 1.08, 0.08);
+      const net = new THREE.Mesh(new THREE.BoxGeometry(1.6 * W, 0.34, 0.7), carbonMat);
+      net.position.set(0, 1.08, -0.15);
+      group.add(cabin, net);
+    }
+    addLiveryAccent(group, tr.liveryStyle, accentMat, 1.9 * W, 0.88, -2.1 * L, 2.05 * L);
+
+    // Doors with bold NASCAR side number panel & side-exit exhaust
+    leftDoor = new THREE.Group(); leftDoor.position.set(-0.98 * W, 0.64, 0.05);
+    leftDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.58, 1.7), bodyMat));
+    const nL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.38, 0.85), accentMat); leftDoor.add(nL);
+    const sExhL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 0.45), chromeMat); sExhL.position.set(-0.06, -0.26, 0.35); leftDoor.add(sExhL);
+
+    rightDoor = new THREE.Group(); rightDoor.position.set(0.98 * W, 0.64, 0.05);
+    rightDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.58, 1.7), bodyMat));
+    const nR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.38, 0.85), accentMat); rightDoor.add(nR);
+    const sExhR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 0.45), chromeMat); sExhR.position.set(0.06, -0.26, 0.35); rightDoor.add(sExhR);
+
+    // Roof with NASCAR number block & safety flaps
+    roof = new THREE.Group();
+    roof.position.set(0, tr.isTruck ? 1.48 : 1.38, tr.isTruck ? -0.35 : 0.08);
+    roof.add(new THREE.Mesh(new THREE.BoxGeometry(1.52 * W, 0.12, tr.isTruck ? 1.3 : 1.55), bodyMat));
+    const roofNum = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.14, 0.7), accentMat); roof.add(roofNum);
+
+    // Muscular Hood with cowl bulge
+    hood = new THREE.Group(); hood.position.set(0, 0.88, -1.35 * L);
+    hood.add(new THREE.Mesh(new THREE.BoxGeometry(1.76 * W, 0.14, 1.45), tr.liveryStyle === 2 ? carbonMat : bodyMat));
+    const cowl = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.16, 1.1), accentMat); cowl.position.y = 0.08;
+    hood.add(cowl);
+
+    // Big Front V8 Engine with chrome air cleaner
+    engineBlock = new THREE.Group(); engineBlock.position.set(0, 0.64, -1.25 * L);
+    engineBlock.add(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.5, 1.05), engineMat));
+    const airCln = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.18, 12), chromeMat); airCln.position.y = 0.32;
+    engineBlock.add(airCln);
+
+    // Front Bumper (Superbird gets pointed nose cone!)
+    frontBumper = new THREE.Group(); frontBumper.position.set(0, 0.42, -2.26 * L);
+    frontBumper.add(new THREE.Mesh(new THREE.BoxGeometry(1.96 * W, 0.42, tr.isSuperbird ? 0.75 : 0.36), bodyMat));
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.35 * W, 0.24, 0.4), carbonMat); grille.position.y = 0.05;
+    frontBumper.add(grille);
+
+    // Rear Wing (NASCAR ducktail lip OR iconic super-tall Plymouth Superbird wing!)
+    rearWing = new THREE.Group();
+    if (tr.isSuperbird) {
+      rearWing.position.set(0, 1.65, 2.05 * L);
+      rearWing.add(new THREE.Mesh(new THREE.BoxGeometry(1.94 * W, 0.12, 0.38), bodyMat));
+      const pL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.9, 0.3), bodyMat); pL.position.set(-0.88 * W, -0.42, 0);
+      const pR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.9, 0.3), bodyMat); pR.position.set(0.88 * W, -0.42, 0);
+      rearWing.add(pL, pR);
+    } else {
+      rearWing.position.set(0, tr.isTruck ? 1.15 : 0.96, 2.18 * L);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(1.88 * W, 0.26, 0.12), accentMat);
+      lip.rotation.x = -0.35;
+      rearWing.add(lip);
+    }
+
+    // Thick-sidewall NASCAR tires with Goodyear-style yellow ring
+    wheelFL = createDetailedWheel(0.45, 0.38, tr.rimHex, { ringHex: 0xfacc15 }); wheelFL.position.set(-0.98 * W, 0.45, -1.35 * L);
+    wheelFR = createDetailedWheel(0.45, 0.38, tr.rimHex, { ringHex: 0xfacc15 }); wheelFR.position.set(0.98 * W, 0.45, -1.35 * L);
+    wheelRL = createDetailedWheel(0.45, 0.38, tr.rimHex, { ringHex: 0xfacc15 }); wheelRL.position.set(-0.98 * W, 0.45, 1.38 * L);
+    wheelRR = createDetailedWheel(0.45, 0.38, tr.rimHex, { ringHex: 0xfacc15 }); wheelRR.position.set(0.98 * W, 0.45, 1.38 * L);
+
+    lightZFront = -2.26 * L; lightZRear = 2.24 * L; lightY = 0.65; lightX = 0.68 * W;
+
+  // ==========================================================
+  // CLASS 5: GT2/GT3 (WIDEBODY RACE COUPE + SWAN-NECK WING)
+  // ==========================================================
+  } else if (cls === 'GT2/GT3') {
+    const L = tr.lenMod, W = tr.widMod;
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.94 * W, 0.5, 4.3 * L), bodyMat);
+    chassis.position.set(0, 0.5, 0);
+    // Wide flared GT fender arches
+    const fenders = new THREE.Mesh(new THREE.BoxGeometry(2.04 * W, 0.36, 4.05 * L), bodyMat);
+    fenders.position.set(0, 0.44, 0);
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.48 * W, 0.48, 1.72), darkGlassMat);
+    cabin.position.set(0, 0.98, 0.1);
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.78 * W, 0.28, 0.42), carbonMat);
+    diffuser.position.set(0, 0.28, 2.12 * L);
+    group.add(chassis, fenders, cabin, diffuser);
+    addLiveryAccent(group, tr.liveryStyle, accentMat, 1.9 * W, 0.77, -2.0 * L, 1.98 * L);
+    addExhausts(group, tr.exhaustStyle, 2.18 * L, 0.38);
+
+    // Widebody Doors + Carbon Side Skirts + Race Mirrors
+    leftDoor = new THREE.Group(); leftDoor.position.set(-1.02 * W, 0.56, 0.08);
+    leftDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.5, 1.62), bodyMat));
+    const skL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 1.72), carbonMat); skL.position.y = -0.24;
+    const mirL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.18), accentMat); mirL.position.set(-0.14, 0.32, -0.5);
+    leftDoor.add(skL, mirL);
+
+    rightDoor = new THREE.Group(); rightDoor.position.set(1.02 * W, 0.56, 0.08);
+    rightDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.5, 1.62), bodyMat));
+    const skR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 1.72), carbonMat); skR.position.y = -0.24;
+    const mirR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.18), accentMat); mirR.position.set(0.14, 0.32, -0.5);
+    rightDoor.add(skR, mirR);
+
+    // Coupe Roof + Windshield Sunstrip Banner
+    roof = new THREE.Group(); roof.position.set(0, 1.24, 0.12);
+    roof.add(new THREE.Mesh(new THREE.BoxGeometry(1.42 * W, 0.12, 1.42), tr.liveryStyle === 2 ? carbonMat : bodyMat));
+    const banner = new THREE.Mesh(new THREE.BoxGeometry(1.44 * W, 0.12, 0.24), accentMat); banner.position.set(0, -0.06, -0.74);
+    roof.add(banner);
+
+    // Vented GT Racing Hood
+    hood = new THREE.Group(); hood.position.set(0, 0.78, -1.32 * L);
+    hood.add(new THREE.Mesh(new THREE.BoxGeometry(1.7 * W, 0.14, 1.38), tr.liveryStyle === 2 ? carbonMat : bodyMat));
+    const vent = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.16, 0.52), carbonMat); vent.position.set(0, 0.02, 0.05);
+    hood.add(vent);
+
+    // Twin-Turbo Engine
+    engineBlock = new THREE.Group(); engineBlock.position.set(0, 0.58, -1.15 * L);
+    engineBlock.add(new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.44, 0.96), engineMat));
+
+    // GT3 Front Splitter + Twin Dive Canards
+    frontBumper = new THREE.Group(); frontBumper.position.set(0, 0.34, -2.18 * L);
+    frontBumper.add(new THREE.Mesh(new THREE.BoxGeometry(2.06 * W, 0.12, 0.48), carbonMat));
+    const grill = new THREE.Mesh(new THREE.BoxGeometry(1.42 * W, 0.28, 0.32), carbonMat); grill.position.y = 0.14;
+    const canL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.32), accentMat); canL.position.set(-1.02 * W, 0.22, 0.1);
+    const canR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.32), accentMat); canR.position.set(1.02 * W, 0.22, 0.1);
+    frontBumper.add(grill, canL, canR);
+
+    // Tall Swan-Neck GT3 Carbon Rear Wing
+    rearWing = new THREE.Group();
+    rearWing.position.set(0, 1.24 + tr.wingVariant * 0.08, 2.02 * L);
+    rearWing.add(new THREE.Mesh(new THREE.BoxGeometry(2.04 * W, 0.1, 0.44), carbonMat));
+    const pL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.24), darkMetalMat); pL.position.set(-0.48, -0.28, 0);
+    const pR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.24), darkMetalMat); pR.position.set(0.48, -0.28, 0);
+    const eL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.54), accentMat); eL.position.set(-1.02 * W, -0.02, 0);
+    const eR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.54), accentMat); eR.position.set(1.02 * W, -0.02, 0);
+    rearWing.add(pL, pR, eL, eR);
+
+    wheelFL = createDetailedWheel(0.42, 0.36, tr.rimHex); wheelFL.position.set(-1.0 * W, 0.42, -1.32 * L);
+    wheelFR = createDetailedWheel(0.42, 0.36, tr.rimHex); wheelFR.position.set(1.0 * W, 0.42, -1.32 * L);
+    wheelRL = createDetailedWheel(0.44, 0.4, tr.rimHex); wheelRL.position.set(-1.02 * W, 0.44, 1.32 * L);
+    wheelRR = createDetailedWheel(0.44, 0.4, tr.rimHex); wheelRR.position.set(1.02 * W, 0.44, 1.32 * L);
+
+    lightZFront = -2.16 * L; lightZRear = 2.16 * L; lightY = 0.62; lightX = 0.68 * W;
+
+  // ==========================================================
+  // CLASS 6: 랠리카 (COMPACT WRC HATCH/COUPE + FOG POD + MUDFLAPS)
+  // ==========================================================
+  } else {
+    const L = (tr.isClassicRally ? 0.96 : 0.92) * tr.lenMod;
+    const W = tr.widMod;
+    // Higher off-road stance + punchy compact body
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.88 * W, 0.58, 3.95 * L), bodyMat);
+    chassis.position.set(0, 0.64, 0);
+    // Boxy WRC fender flares
+    const boxF = new THREE.Mesh(new THREE.BoxGeometry(2.02 * W, 0.38, 1.05), bodyMat); boxF.position.set(0, 0.58, -1.18 * L);
+    const boxR = new THREE.Mesh(new THREE.BoxGeometry(2.02 * W, 0.38, 1.05), bodyMat); boxR.position.set(0, 0.58, 1.2 * L);
+    // Tall rally greenhouse
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.56 * W, 0.56, 1.85), glassMat);
+    cabin.position.set(0, 1.2, 0.22);
+    // Colorful WRC Mud Flaps behind rear wheels!
+    const mfL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.06), accentMat); mfL.position.set(-0.84 * W, 0.32, 1.68 * L);
+    const mfR = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.06), accentMat); mfR.position.set(0.84 * W, 0.32, 1.68 * L);
+    group.add(chassis, boxF, boxR, cabin, mfL, mfR);
+    addLiveryAccent(group, tr.liveryStyle, accentMat, 1.84 * W, 0.94, -1.85 * L, 1.85 * L);
+    addExhausts(group, 0, 2.02 * L, 0.44);
+
+    // Doors with bold rally sponsor slash
+    leftDoor = new THREE.Group(); leftDoor.position.set(-0.96 * W, 0.7, 0.05);
+    leftDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 1.48), bodyMat));
+    const slashL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 1.25), accentMat); slashL.rotation.x = 0.16; leftDoor.add(slashL);
+
+    rightDoor = new THREE.Group(); rightDoor.position.set(0.96 * W, 0.7, 0.05);
+    rightDoor.add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 1.48), bodyMat));
+    const slashR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 1.25), accentMat); slashR.rotation.x = 0.16; rightDoor.add(slashR);
+
+    // Roof with Iconic Rally Air Intake Scoop + Whip Antenna
+    roof = new THREE.Group(); roof.position.set(0, 1.5, 0.22);
+    roof.add(new THREE.Mesh(new THREE.BoxGeometry(1.52 * W, 0.12, 1.68), tr.liveryStyle === 2 ? accentMat : bodyMat));
+    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.46), accentMat); scoop.position.set(0, 0.13, -0.32);
+    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.65, 5), carbonMat); ant.position.set(0.35, 0.35, 0.55);
+    roof.add(scoop, ant);
+
+    // Hood with Iconic Quad Rally Fog-Light Pod (4 Auxiliary Lamps!)
+    hood = new THREE.Group(); hood.position.set(0, 0.94, -1.2 * L);
+    hood.add(new THREE.Mesh(new THREE.BoxGeometry(1.7 * W, 0.14, 1.28), bodyMat));
+    const podBar = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.18, 0.22), carbonMat); podBar.position.set(0, 0.12, -0.52);
+    hood.add(podBar);
+    [-0.42, -0.14, 0.14, 0.42].forEach(lx => {
+      const fogLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.1, 10), hlMat);
+      fogLamp.rotation.x = Math.PI / 2;
+      fogLamp.position.set(lx, 0.14, -0.62);
+      hood.add(fogLamp);
+    });
+
+    // Rally Turbo Engine + Top-Mount Intercooler
+    engineBlock = new THREE.Group(); engineBlock.position.set(0, 0.68, -1.1 * L);
+    engineBlock.add(new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.46, 0.88), engineMat));
+    const ic = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.12, 0.45), chromeMat); ic.position.y = 0.28;
+    engineBlock.add(ic);
+
+    // Rally Bash Bumper + Silver Skid Plate
+    frontBumper = new THREE.Group(); frontBumper.position.set(0, 0.46, -2.0 * L);
+    frontBumper.add(new THREE.Mesh(new THREE.BoxGeometry(1.94 * W, 0.36, 0.36), bodyMat));
+    const skid = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.12, 0.42), chromeMat); skid.position.set(0, -0.2, 0.05);
+    const interC = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.22, 0.38), chromeMat); interC.position.y = -0.02;
+    frontBumper.add(skid, interC);
+
+    // Bi-Plane WRC Double-Decker Rear Spoiler!
+    rearWing = new THREE.Group(); rearWing.position.set(0, 1.48, 1.72 * L);
+    const topPlane = new THREE.Mesh(new THREE.BoxGeometry(1.78 * W, 0.1, 0.44), bodyMat); topPlane.position.y = 0.14;
+    const lowPlane = new THREE.Mesh(new THREE.BoxGeometry(1.74 * W, 0.08, 0.34), carbonMat); lowPlane.position.y = -0.08;
+    const endL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.52), accentMat); endL.position.set(-0.88 * W, -0.05, 0);
+    const endR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.52), accentMat); endR.position.set(0.88 * W, -0.05, 0);
+    rearWing.add(topPlane, lowPlane, endL, endR);
+
+    // Taller chunky gravel rally tires with white/gold OZ-style rally rims
+    const rallyRim = tr.wingVariant === 0 ? 0xf8fafc : (tr.wingVariant === 1 ? 0xfacc15 : tr.rimHex);
+    wheelFL = createDetailedWheel(0.46, 0.36, rallyRim); wheelFL.position.set(-0.98 * W, 0.46, -1.18 * L);
+    wheelFR = createDetailedWheel(0.46, 0.36, rallyRim); wheelFR.position.set(0.98 * W, 0.46, -1.18 * L);
+    wheelRL = createDetailedWheel(0.46, 0.36, rallyRim); wheelRL.position.set(-0.98 * W, 0.46, 1.2 * L);
+    wheelRR = createDetailedWheel(0.46, 0.36, rallyRim); wheelRR.position.set(0.98 * W, 0.46, 1.2 * L);
+
+    lightZFront = -1.98 * L; lightZRear = 1.98 * L; lightY = 0.72; lightX = 0.64 * W;
+  }
+
+  group.add(leftDoor, rightDoor, roof, hood, engineBlock, frontBumper, rearWing, wheelFL, wheelFR, wheelRL, wheelRR);
+
+  // ==========================================================
+  // PER-CAR VARIED HEADLIGHTS, TAILLIGHTS & BLINKERS
+  // ==========================================================
+  if (tr.headlightStyle === 1 && cls !== 'F1') {
+    // Twin round motorsport headlamps
+    const roundGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.12, 10);
+    roundGeo.rotateX(Math.PI / 2);
+    [-lightX, -lightX + 0.26, lightX - 0.26, lightX].forEach(hx => {
+      const m = new THREE.Mesh(roundGeo, hlMat); m.position.set(hx, lightY, lightZFront); group.add(m);
+    });
+  } else if (tr.headlightStyle === 2 && cls !== 'F1') {
+    // Vertical / angled endurance LED blades
+    const bladeGeo = new THREE.BoxGeometry(0.16, 0.34, 0.12);
+    const hlL = new THREE.Mesh(bladeGeo, hlMat); hlL.position.set(-lightX, lightY + 0.04, lightZFront); hlL.rotation.z = 0.22;
+    const hlR = new THREE.Mesh(bladeGeo, hlMat); hlR.position.set(lightX, lightY + 0.04, lightZFront); hlR.rotation.z = -0.22;
+    group.add(hlL, hlR);
+  } else {
+    // Sleek horizontal LED headlights
+    const lampGeo = new THREE.BoxGeometry(cls === 'F1' ? 0.18 : 0.42, 0.14, 0.1);
+    const hlL = new THREE.Mesh(lampGeo, hlMat); hlL.position.set(-lightX, lightY, lightZFront);
+    const hlR = new THREE.Mesh(lampGeo, hlMat); hlR.position.set(lightX, lightY, lightZFront);
+    group.add(hlL, hlR);
+  }
+
+  // Taillights (full-width modern lightbar vs dual cluster vs F1 rain light)
+  if (cls === 'F1') {
+    const rainLight = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.1), tlMat);
+    rainLight.position.set(0, 0.48, lightZRear);
+    group.add(rainLight);
+  } else if (tr.headlightStyle === 3) {
+    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(lightX * 2.1, 0.12, 0.1), tlMat);
+    tailBar.position.set(0, lightY, lightZRear);
+    group.add(tailBar);
+  } else {
+    const tlGeo = new THREE.BoxGeometry(0.42, 0.16, 0.1);
+    const tlL = new THREE.Mesh(tlGeo, tlMat); tlL.position.set(-lightX, lightY, lightZRear);
+    const tlR = new THREE.Mesh(tlGeo, tlMat); tlR.position.set(lightX, lightY, lightZRear);
+    group.add(tlL, tlR);
+  }
+
+  // Left / Right Blinkers (Z / C keys)
+  const blinkGeo = new THREE.BoxGeometry(0.18, 0.14, 0.12);
+  const bx = cls === 'F1' ? 0.56 : lightX + 0.22;
+  const blFL = new THREE.Mesh(blinkGeo, blLMat); blFL.position.set(-bx, lightY - 0.04, lightZFront);
+  const blRL = new THREE.Mesh(blinkGeo, blLMat); blRL.position.set(-bx, lightY - 0.04, lightZRear);
+  const blFR = new THREE.Mesh(blinkGeo, blRMat); blFR.position.set(bx, lightY - 0.04, lightZFront);
+  const blRR = new THREE.Mesh(blinkGeo, blRMat); blRR.position.set(bx, lightY - 0.04, lightZRear);
+  group.add(blFL, blRL, blFR, blRR);
+
+  // Headlight light cones (toggled by L key)
+  const coneMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide });
+  const coneL = new THREE.Mesh(sharedGeo.cone, coneMat); coneL.position.set(-lightX, lightY - 0.06, lightZFront - 4.6); coneL.visible = false; group.add(coneL);
+  const coneR = new THREE.Mesh(sharedGeo.cone, coneMat); coneR.position.set(lightX, lightY - 0.06, lightZFront - 4.6); coneR.visible = false; group.add(coneR);
+
+  // 10-Second Defense Mode Translucent Cyan Shield Bubble
+  const shieldGeo = new THREE.SphereGeometry(2.95, 18, 12);
+  shieldGeo.scale(0.88, 0.58, 1.18);
+  const shieldMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  const shieldMesh = new THREE.Mesh(shieldGeo, shieldMat);
+  shieldMesh.position.set(0, 0.85, 0);
+  shieldMesh.visible = false;
+  group.add(shieldMesh);
+
+  return {
+    group,
+    parts: { leftDoor, rightDoor, roof, hood, engineBlock, rearWing, frontBumper, wheelFL, wheelFR, wheelRL, wheelRR },
+    lights: { hlMat, tlMat, blLMat, blRMat, coneL, coneR },
+    shieldMesh
+  };
+}
+
+function createCarEntity(carData, isPlayer, isP2, pos, rotY, paintHex) {
+  const built = buildCarMesh(carData, paintHex);
+  built.group.position.copy(pos);
+  built.group.rotation.y = rotY;
+  scene.add(built.group);
+
+  const stats = isPlayer ? getEffectiveCarStats(carData.id) : carData;
+  return {
+    data: carData,
+    isPlayer,
+    isP2,
+    mesh: built.group,
+    parts: built.parts,
+    lights: built.lights,
+    shieldMesh: built.shieldMesh,
+    detached: {},
+    speed: 0,
+    vy: 0,
+    steerAngle: 0,
+    maxSpeed: 48 + stats.speed * 0.42, // world units/sec (~300+ km/h)
+    accelRate: 18 + stats.accel * 0.28,
+    handling: 1.5 + stats.handling * 0.016,
+    durability: stats.durability,
+    health: 100,
+    gear: 1,
+    rpm: 1200,
+    lightsOn: false,
+    blinkLeft: false,
+    blinkRight: false,
+    exploded: false,
+    wpIndex: 0,
+    lap: 1,
+    finished: false,
+    finishTime: 0,
+    offTrackSec: 0,
+    aiLaneOffset: (Math.random() - 0.5) * (trackRoadWidth * 0.6),
+    aiSkill: 0.85 + Math.random() * 0.22,
+    cityDir: Math.floor(Math.random() * 4)
+  };
+}
+
+// Sample a clean Single-File spawn position & heading backwards along the track centerline
+function getSingleFileTrackSpawn(backDist) {
+  let remaining = backDist;
+  let idx = 0;
+  const n = trackPoints.length;
+  for (let step = 0; step < n; step++) {
+    const prevIdx = (idx - 1 + n) % n;
+    const pCurr = trackPoints[idx];
+    const pPrev = trackPoints[prevIdx];
+    const segLen = pCurr.distanceTo(pPrev);
+    if (remaining <= segLen) {
+      const t = segLen > 0.001 ? remaining / segLen : 0;
+      const pos = pCurr.clone().lerp(pPrev, t);
+      const angle = Math.atan2(pCurr.x - pPrev.x, pCurr.z - pPrev.z) + Math.PI;
+      return { pos, angle, wpIndex: idx };
+    }
+    remaining -= segLen;
+    idx = prevIdx;
+  }
+  const p0 = trackPoints[0], p1 = trackPoints[1];
+  return { pos: p0.clone(), angle: Math.atan2(p1.x - p0.x, p1.z - p0.z) + Math.PI, wpIndex: 0 };
+}
+
+function detachPart(car, partName, impactVec) {
+  if (car.detached[partName] || !car.parts[partName]) return;
+  car.detached[partName] = true;
+  const partMesh = car.parts[partName];
+  const worldPos = new THREE.Vector3();
+  partMesh.getWorldPosition(worldPos);
+  partMesh.visible = false;
+
+  const clone = partMesh.clone();
+  clone.visible = true;
+  clone.position.copy(worldPos);
+  clone.rotation.copy(car.mesh.rotation);
+  scene.add(clone);
+
+  debrisList.push({
+    mesh: clone,
+    vel: new THREE.Vector3(
+      (impactVec ? impactVec.x : 0) + (Math.random() - 0.5) * 14,
+      6 + Math.random() * 10,
+      (impactVec ? impactVec.z : 0) + (Math.random() - 0.5) * 14
+    ),
+    angVel: new THREE.Vector3((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10),
+    life: 12
+  });
+  spawnParticles(worldPos, 0xf97316, 6);
+}
+
+function spawnParticles(pos, colorHex, count) {
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+  for (let i = 0; i < count; i++) {
+    const m = new THREE.Mesh(sharedGeo.particle, mat);
+    m.position.copy(pos);
+    scene.add(m);
+    particles.push({
+      mesh: m,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 18, 4 + Math.random() * 14, (Math.random() - 0.5) * 18),
+      life: 0.7 + Math.random() * 0.6
+    });
+  }
+}
+
+function applyCarDamage(car, force, impactVec, attackerIsPlayer) {
+  if (car.exploded) return;
+  // 10-second Defense Mode protects player cars from damage & part detachment
+  if (car.isPlayer && defenseTimer > 0) return;
+
+  const dmg = (force * 2.2) / (0.6 + car.durability * 0.01);
+  car.health = Math.max(0, car.health - dmg);
+
+  const partOrder = ['frontBumper', 'rearWing', 'leftDoor', 'rightDoor', 'hood', 'roof', 'wheelFL', 'wheelFR', 'engineBlock', 'wheelRL', 'wheelRR'];
+  let detachedAny = false;
+  if (dmg > 8) {
+    const avail = partOrder.filter(p => !car.detached[p]);
+    if (avail.length > 0) {
+      const pick = avail[Math.floor(Math.random() * Math.min(3, avail.length))];
+      detachPart(car, pick, impactVec);
+      detachedAny = true;
+    }
+  }
+
+  if (detachedAny && attackerIsPlayer && !car.isPlayer) {
+    smashesThisMatch++;
+    saveData.questProgress.carsSmashed = (saveData.questProgress.carsSmashed || 0) + 1;
+    persistSave();
+  }
+}
+
+function explodeCar(car) {
+  if (car.exploded) return;
+  car.exploded = true;
+  car.speed = 0;
+  playExplosionSound();
+  const pos = car.mesh.position.clone();
+  Object.keys(car.parts).forEach(k => detachPart(car, k, new THREE.Vector3(0, 12, 0)));
+  spawnParticles(pos, 0xef4444, 24);
+  spawnParticles(pos, 0xfacc15, 18);
+  if (car === playerCar) {
+    showToast('💥 2분 시간 초과! 차량 폭발!', 'bg-red-900/85 border-yellow-400', true);
+  }
+}
+
+function repairPlayerCar() {
+  if (!playerCar) return;
+  const pos = playerCar.mesh.position.clone();
+  const rotY = playerCar.mesh.rotation.y;
+  scene.remove(playerCar.mesh);
+  const rebuilt = createCarEntity(playerCar.data, true, false, pos, rotY, getCarColor(playerCar.data.id));
+  rebuilt.wpIndex = playerCar.wpIndex;
+  rebuilt.lap = playerCar.lap;
+  rebuilt.offTrackSec = playerCar.offTrackSec;
+  if (defenseTimer > 0 && rebuilt.shieldMesh) rebuilt.shieldMesh.visible = true;
+  cars[0] = rebuilt;
+  playerCar = rebuilt;
+}
+
+// ============================================================================
+// 8. INPUT HANDLING (KEYBOARD + MOBILE TOUCH)
+// ============================================================================
+const keys = {};
+const touchState = { left: false, right: false, gas: false, brake: false };
+
+function bindControls() {
+  window.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    keys[e.code] = true;
+    keys[k] = true;
+
+    if (!isGameRunning) return;
+    if (e.code === 'Escape') { togglePauseMenu(); return; }
+    if (isPaused) return;
+
+    if (k === 'l' && playerCar) {
+      playerCar.lightsOn = !playerCar.lightsOn;
+      if (!saveData.questProgress.lightsToggled) {
+        saveData.questProgress.lightsToggled = 1;
+        persistSave();
+      }
+      playBeep(520, 0.05);
+    } else if (k === 'z' && playerCar) {
+      playerCar.blinkLeft = !playerCar.blinkLeft;
+      if (playerCar.blinkLeft) playerCar.blinkRight = false;
+      playBeep(440, 0.04);
+    } else if (k === 'c' && playerCar) {
+      playerCar.blinkRight = !playerCar.blinkRight;
+      if (playerCar.blinkRight) playerCar.blinkLeft = false;
+      playBeep(440, 0.04);
+    } else if (k === 'v') {
+      cycleCamera();
+    } else if (k === 'r') {
+      repairPlayerCar();
+      playBeep(700, 0.06);
+    } else if (k === 'e' && playerCar && saveData.settings.transmission === 'MT') {
+      playerCar.gear = Math.min(6, playerCar.gear + 1);
+      playBeep(620, 0.04);
+    } else if (k === 'q' && playerCar && saveData.settings.transmission === 'MT') {
+      playerCar.gear = Math.max(1, playerCar.gear - 1);
+      playBeep(480, 0.04);
+    }
+  });
+
+  window.addEventListener('keyup', e => {
+    keys[e.code] = false;
+    keys[e.key.toLowerCase()] = false;
+  });
+
+  const bindTouch = (id, prop) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const on = ev => { ev.preventDefault(); touchState[prop] = true; };
+    const off = ev => { ev.preventDefault(); touchState[prop] = false; };
+    el.addEventListener('touchstart', on, { passive: false });
+    el.addEventListener('touchend', off, { passive: false });
+    el.addEventListener('touchcancel', off, { passive: false });
+    el.addEventListener('mousedown', on);
+    el.addEventListener('mouseup', off);
+    el.addEventListener('mouseleave', off);
+  };
+  bindTouch('btnTouchLeft', 'left');
+  bindTouch('btnTouchRight', 'right');
+  bindTouch('btnTouchGas', 'gas');
+  bindTouch('btnTouchBrake', 'brake');
+}
+
+function cycleCamera() {
+  cameraMode = (cameraMode + 1) % 3;
+  camYawOffset = 0;
+  camPitchOffset = 0;
+  document.getElementById('cockpitOverlay').classList.toggle('hidden', cameraMode !== 2 || currentMode === 'split2p');
+}
+
+// ============================================================================
+// 9. START / PAUSE / EXIT GAME
+// ============================================================================
+function start3DGame() {
+  initAudio();
+
+  // Consume free trial once game starts
+  if (activeTrialCarId && selectedCarId === activeTrialCarId && !saveData.ownedCars.includes(activeTrialCarId)) {
+    if (!saveData.usedTrials.includes(activeTrialCarId)) saveData.usedTrials.push(activeTrialCarId);
+    activeTrialCarId = null;
+    persistSave();
+  }
+
+  document.getElementById('screenSetup').classList.add('hidden');
+  document.getElementById('screenResults').classList.add('hidden');
+  document.getElementById('pauseOverlay').classList.add('hidden');
+  document.getElementById('gameHUD').classList.remove('hidden');
+
+  const isRace = currentMode === 'race' || currentMode === 'split2p';
+  document.getElementById('hudRankBox').classList.toggle('hidden', !isRace);
+  document.getElementById('hudLapBox').classList.toggle('hidden', !isRace);
+  document.getElementById('hudPenaltyBox').classList.add('hidden');
+  document.getElementById('splitHudOverlay').classList.toggle('hidden', currentMode !== 'split2p');
+  document.getElementById('hudMtHint').classList.toggle('hidden', saveData.settings.transmission !== 'MT');
+
+  scene.fog.density = currentWeather.fog;
+  dayTime = currentWeather.id === 'storm' ? Math.PI * 1.5 : Math.random() * Math.PI * 2;
+  raceElapsed = 0;
+  defenseTimer = 10; // Auto-activate 10-second Defense Mode
+  defenseEndedNotified = false;
+  firstFinishTriggered = false;
+  explosionCountdown = 120;
+  raceEnded = false;
+  smashesThisMatch = 0;
+  isPaused = false;
+  cameraMode = 0;
+  camYawOffset = 0;
+  camPitchOffset = 0;
+
+  document.getElementById('cockpitOverlay').classList.add('hidden');
+  document.getElementById('hudExplosionTimer').classList.add('hidden');
+  document.getElementById('hudDefenseBadge').classList.remove('hidden');
+  document.getElementById('hudDefenseSec').textContent = '10s';
+
+  const pCarData = CARS_DB.find(c => c.id === selectedCarId) || CARS_DB[0];
+  const pStats = getEffectiveCarStats(pCarData.id);
+  const playerRating = (pStats.speed + pStats.accel) / 2;
+
+  if (isRace) {
+    buildTrackWorld(selectedMapId);
+
+    // Spawn 36 cars in a clean Single-File line along the track centerline
+    const totalCars = 36;
+    const spacing = 7.2;
+    for (let i = 0; i < totalCars; i++) {
+      const sp = getSingleFileTrackSpawn(i * spacing + 3);
+      if (i === 0) {
+        playerCar = createCarEntity(pCarData, true, false, sp.pos, sp.angle, getCarColor(pCarData.id));
+        playerCar.wpIndex = sp.wpIndex;
+        if (playerCar.shieldMesh) playerCar.shieldMesh.visible = true;
+        cars.push(playerCar);
+      } else if (i === 1 && currentMode === 'split2p') {
+        player2Car = createCarEntity(pCarData, true, true, sp.pos, sp.angle, '#f97316');
+        player2Car.wpIndex = sp.wpIndex;
+        if (sp.wpIndex > trackPoints.length / 2) player2Car.lap = 0;
+        if (player2Car.shieldMesh) player2Car.shieldMesh.visible = true;
+        cars.push(player2Car);
+      } else {
+        // Dynamic Difficulty: AI car tier scales with player's car rating
+        const aiPool = CARS_DB.filter(c => Math.abs((c.speed + c.accel) / 2 - playerRating) < 18);
+        const aiData = (aiPool.length ? aiPool : CARS_DB)[Math.floor(Math.random() * (aiPool.length || CARS_DB.length))];
+        const ai = createCarEntity(aiData, false, false, sp.pos, sp.angle, aiData.color);
+        ai.wpIndex = sp.wpIndex;
+        if (sp.wpIndex > trackPoints.length / 2) ai.lap = 0;
+        ai.aiSkill = 0.78 + Math.min(0.28, (playerRating - 70) * 0.008) + Math.random() * 0.14;
+        cars.push(ai);
+      }
+    }
+  } else if (currentMode === 'free') {
+    buildFreeMap();
+    playerCar = createCarEntity(pCarData, true, false, new THREE.Vector3(0, 0, 10), 0, getCarColor(pCarData.id));
+    if (playerCar.shieldMesh) playerCar.shieldMesh.visible = true;
+    cars.push(playerCar);
+    // Spawn 10 crash-test dummy cars
+    for (let i = 0; i < 10; i++) {
+      const aiData = CARS_DB[Math.floor(Math.random() * CARS_DB.length)];
+      const angle = (i / 10) * Math.PI * 2;
+      const pos = new THREE.Vector3(Math.cos(angle) * 42, 0, -40 + Math.sin(angle) * 42);
+      cars.push(createCarEntity(aiData, false, false, pos, angle, aiData.color));
+    }
+  } else {
+    buildCityMap();
+    playerCar = createCarEntity(pCarData, true, false, new THREE.Vector3(0, 0, 0), 0, getCarColor(pCarData.id));
+    if (playerCar.shieldMesh) playerCar.shieldMesh.visible = true;
+    cars.push(playerCar);
+    // Spawn 14 city traffic cars
+    for (let i = 0; i < 14; i++) {
+      const aiData = CARS_DB[Math.floor(Math.random() * CARS_DB.length)];
+      const lane = (Math.floor(Math.random() * 5) - 2) * 80;
+      const along = (Math.random() - 0.5) * 360;
+      const horiz = i % 2 === 0;
+      const pos = horiz ? new THREE.Vector3(along, 0, lane) : new THREE.Vector3(lane, 0, along);
+      const rot = horiz ? Math.PI / 2 : 0;
+      cars.push(createCarEntity(aiData, false, false, pos, rot, aiData.color));
+    }
+  }
+
+  buildRainSystem();
+  isGameRunning = true;
+  onWindowResize();
+}
+
+function restartCurrentGame() {
+  start3DGame();
+}
+
+function togglePauseMenu() {
+  if (!isGameRunning || raceEnded) return;
+  isPaused = !isPaused;
+  document.getElementById('pauseOverlay').classList.toggle('hidden', !isPaused);
+  document.getElementById('pauseTransBtn').textContent = `기어: ${saveData.settings.transmission === 'AT' ? '자동 (AT)' : '수동 (MT)'}`;
+}
+
+function toggleTransmissionQuick() {
+  saveData.settings.transmission = saveData.settings.transmission === 'AT' ? 'MT' : 'AT';
+  persistSave();
+  document.getElementById('pauseTransBtn').textContent = `기어: ${saveData.settings.transmission === 'AT' ? '자동 (AT)' : '수동 (MT)'}`;
+  document.getElementById('hudMtHint').classList.toggle('hidden', saveData.settings.transmission !== 'MT');
+}
+
+function exitToLobby() {
+  isGameRunning = false;
+  isPaused = false;
+  raceEnded = false;
+  updateEngineSound(0, false);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  showLobby();
+}
+
+// ============================================================================
+// 10. DRIVING PHYSICS, AI SINGLE-FILE FORMATION & COLLISIONS
+// ============================================================================
+function getTireGripMultiplier() {
+  const isDirt = selectedMapId === 'rally' && (currentMode === 'race' || currentMode === 'split2p');
+  if (isDirt) {
+    if (selectedTireId === 'offroad') return 1.08;
+    if (selectedTireId === 'wet') return 0.88;
+    return 0.78;
+  }
+  if (currentWeather.rain) {
+    if (selectedTireId === 'wet') return 1.06;
+    if (selectedTireId === 'offroad') return 0.90;
+    return 0.75;
+  }
+  if (selectedTireId === 'slick') return 1.06;
+  return 0.94;
+}
+
+function updatePlayerCar(car, dt, controlScheme) {
+  if (!car || car.exploded) return;
+
+  let gas = false, brake = false, left = false, right = false, clutch = false;
+  if (controlScheme === 'wasd') {
+    gas = !!(keys['KeyW'] || keys['w']);
+    brake = !!(keys['KeyS'] || keys['s']);
+    left = !!(keys['KeyA'] || keys['a']);
+    right = !!(keys['KeyD'] || keys['d']);
+  } else if (controlScheme === 'arrows') {
+    gas = !!keys['ArrowUp'];
+    brake = !!keys['ArrowDown'];
+    left = !!keys['ArrowLeft'];
+    right = !!keys['ArrowRight'];
+  } else {
+    // 1P mode: support both Arrows, WASD, and Touch buttons
+    gas = !!(keys['ArrowUp'] || keys['KeyW'] || keys['w'] || touchState.gas);
+    brake = !!(keys['ArrowDown'] || keys['KeyS'] || keys['s'] || touchState.brake);
+    left = !!(keys['ArrowLeft'] || keys['KeyA'] || keys['a'] || touchState.left);
+    right = !!(keys['ArrowRight'] || keys['KeyD'] || keys['d'] || touchState.right);
+    clutch = !!keys['Space'];
+  }
+
+  // Missing parts degrade performance realistically
+  let wheelsLeft = 4;
+  ['wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'].forEach(w => { if (car.detached[w]) wheelsLeft--; });
+  const enginePenalty = car.detached.engineBlock ? 0.45 : 1.0;
+  const wheelPenalty = 0.45 + (wheelsLeft / 4) * 0.55;
+  const grip = getTireGripMultiplier();
+
+  // Manual Transmission gear caps
+  const isMT = saveData.settings.transmission === 'MT' && !car.isP2;
+  const gearMaxSpeed = isMT ? car.maxSpeed * (0.28 + car.gear * 0.145) : car.maxSpeed;
+  const effMax = gearMaxSpeed * enginePenalty * wheelPenalty * grip;
+
+  if (gas && !clutch) {
+    car.speed += car.accelRate * enginePenalty * dt;
+  } else if (brake) {
+    if (car.speed > 2) car.speed -= 42 * grip * dt;
+    else car.speed -= 18 * dt;
+  } else {
+    car.speed *= Math.max(0, 1 - 1.15 * dt);
+  }
+
+  car.speed = Math.max(-22, Math.min(effMax, car.speed));
+
+  // Steering
+  const steerInput = (left ? 1 : 0) - (right ? 1 : 0);
+  car.steerAngle += (steerInput - car.steerAngle) * Math.min(1, dt * 10);
+  const speedFactor = Math.min(1, Math.abs(car.speed) / 8);
+  const reverseSign = car.speed >= -0.1 ? 1 : -1;
+  car.mesh.rotation.y += car.steerAngle * car.handling * grip * wheelPenalty * speedFactor * reverseSign * dt;
+
+  // Move forward (-Z is car front)
+  car.mesh.position.x -= Math.sin(car.mesh.rotation.y) * car.speed * dt;
+  car.mesh.position.z -= Math.cos(car.mesh.rotation.y) * car.speed * dt;
+
+  // Vertical jump physics
+  if (car.mesh.position.y > 0 || car.vy !== 0) {
+    car.mesh.position.y += car.vy * dt;
+    car.vy -= 30 * dt;
+    if (car.mesh.position.y <= 0) {
+      car.mesh.position.y = 0;
+      car.vy = 0;
+    }
+  }
+
+  // Gear & RPM calculation
+  const kmh = Math.abs(car.speed) * 3.4;
+  if (!isMT) {
+    car.gear = Math.max(1, Math.min(6, Math.floor(kmh / 52) + 1));
+  }
+  const gearRange = 55;
+  const rpmRatio = Math.min(1, ((kmh % gearRange) / gearRange) * 0.8 + (gas ? 0.25 : 0.08));
+  car.rpm = Math.round(1100 + rpmRatio * 7400);
+
+  // Animate Cockpit Interior Steering Wheel & Pedals for P1
+  if (car === playerCar && cameraMode === 2 && currentMode !== 'split2p') {
+    document.getElementById('cockpitWheelSvg').style.transform = `rotate(${-car.steerAngle * 68}deg)`;
+    document.getElementById('cockpitSpeed').textContent = Math.round(kmh);
+    document.getElementById('cockpitGear').textContent = car.speed < -1 ? 'R' : car.gear;
+    document.getElementById('cockpitRpmText').textContent = car.rpm;
+    document.getElementById('cockpitRpmBar').style.width = `${Math.min(100, (car.rpm / 8500) * 100)}%`;
+    document.getElementById('pedalGas').classList.toggle('pedal-pressed', gas);
+    document.getElementById('pedalBrake').classList.toggle('pedal-pressed', brake);
+    document.getElementById('pedalClutch').classList.toggle('pedal-pressed', clutch);
+  }
+}
+
+function updateAICar(car, dt) {
+  if (car.exploded) return;
+
+  if (currentMode === 'free') {
+    // Slow circling dummy cars in free map
+    car.speed = 10;
+    car.mesh.rotation.y += 0.25 * dt;
+    car.mesh.position.x -= Math.sin(car.mesh.rotation.y) * car.speed * dt;
+    car.mesh.position.z -= Math.cos(car.mesh.rotation.y) * car.speed * dt;
+    return;
+  }
+
+  if (currentMode === 'city') {
+    car.speed = 18;
+    car.mesh.position.x -= Math.sin(car.mesh.rotation.y) * car.speed * dt;
+    car.mesh.position.z -= Math.cos(car.mesh.rotation.y) * car.speed * dt;
+    if (Math.abs(car.mesh.position.x) > 235 || Math.abs(car.mesh.position.z) > 235) {
+      car.mesh.rotation.y += Math.PI;
+    }
+    return;
+  }
+
+  if (trackPoints.length === 0) return;
+
+  const target = trackPoints[car.wpIndex].clone();
+  const nextPt = trackPoints[(car.wpIndex + 1) % trackPoints.length];
+  const dir = nextPt.clone().sub(target).normalize();
+  const perp = new THREE.Vector3(-dir.z, 0, dir.x);
+
+  // Single-file straight formation for the first 8 seconds, then smooth blend to racing lanes
+  const formationBlend = THREE.MathUtils.clamp((raceElapsed - 8) / 4, 0, 1);
+  target.addScaledVector(perp, car.aiLaneOffset * formationBlend);
+
+  const dx = target.x - car.mesh.position.x;
+  const dz = target.z - car.mesh.position.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 18) {
+    car.wpIndex = (car.wpIndex + 1) % trackPoints.length;
+    if (car.wpIndex === 0) {
+      car.lap++;
+      if (car.lap > totalLaps && !car.finished) {
+        car.finished = true;
+        car.finishTime = raceElapsed;
+        triggerFirstFinish();
+      }
+    }
+  }
+
+  const desiredAngle = Math.atan2(-dx, -dz);
+  let diff = desiredAngle - car.mesh.rotation.y;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  car.mesh.rotation.y += Math.max(-2.6 * dt, Math.min(2.6 * dt, diff * 3.5 * dt));
+
+  let targetSpd = car.maxSpeed * car.aiSkill * (Math.abs(diff) > 0.45 ? 0.65 : 0.95);
+  // Uniform speed during initial 8s single-file formation to prevent rear-end pileups
+  if (raceElapsed < 8) {
+    targetSpd = Math.min(targetSpd, 46);
+  }
+  car.speed += (targetSpd - car.speed) * Math.min(1, dt * 2.5);
+  car.mesh.position.x -= Math.sin(car.mesh.rotation.y) * car.speed * dt;
+  car.mesh.position.z -= Math.cos(car.mesh.rotation.y) * car.speed * dt;
+}
+
+function triggerFirstFinish() {
+  if (firstFinishTriggered) return;
+  firstFinishTriggered = true;
+  explosionCountdown = 120;
+  document.getElementById('hudExplosionTimer').classList.remove('hidden');
+  showToast('🏁 1등 골인! 2분 내 미완주 시 폭발!', 'bg-red-900/85 border-yellow-400', true);
+}
+
+function checkTrackProgressAndOffTrack(car, dt) {
+  if (!car || trackPoints.length === 0 || car.finished || car.exploded) return;
+
+  // Find closest waypoint near current wpIndex
+  let bestIdx = car.wpIndex;
+  let bestDist = Infinity;
+  const n = trackPoints.length;
+  for (let offset = -6; offset <= 10; offset++) {
+    const idx = (car.wpIndex + offset + n) % n;
+    const d = Math.hypot(car.mesh.position.x - trackPoints[idx].x, car.mesh.position.z - trackPoints[idx].z);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = idx;
+    }
+  }
+
+  // Detect lap wrap-around
+  if (car.wpIndex > n - 14 && bestIdx < 14) {
+    car.lap++;
+    if (car.lap > totalLaps) {
+      car.finished = true;
+      car.finishTime = raceElapsed;
+      triggerFirstFinish();
+      if (car === playerCar) finishRaceForPlayer();
+    }
+  }
+  car.wpIndex = bestIdx;
+
+  // Off-track penalty check (quietly displayed in HUD penalty counter only)
+  const isOff = bestDist > trackRoadWidth * 0.72;
+  if (isOff) {
+    car.offTrackSec += dt;
+    if (car === playerCar) {
+      document.getElementById('hudPenaltyBox').classList.remove('hidden');
+    }
+  }
+}
+
+function getCarRaceScore(c) {
+  return (c.finished ? 10000 - c.finishTime : c.lap * 1000 + c.wpIndex);
+}
+
+function getRankOf(car) {
+  const myScore = getCarRaceScore(car);
+  let rank = 1;
+  for (let i = 0; i < cars.length; i++) {
+    if (cars[i] !== car && getCarRaceScore(cars[i]) > myScore) rank++;
+  }
+  return rank;
+}
+
+function formatTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const d = Math.floor((sec % 1) * 10);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+}
+
+function finishRaceForPlayer(explodedTimeout = false) {
+  if (raceEnded) return;
+  raceEnded = true;
+  updateEngineSound(0, false);
+
+  const rank = explodedTimeout ? cars.length : getRankOf(playerCar);
+  const rawTime = playerCar.finishTime || raceElapsed;
+  const penalty = playerCar.offTrackSec;
+  const finalTime = rawTime + penalty;
+
+  // Points reward by rank + smash bonus
+  const rankReward = explodedTimeout ? 200 : Math.max(400, Math.round((37 - rank) * 140 + (rank === 1 ? 2500 : rank <= 3 ? 1200 : 0)));
+  const smashBonus = smashesThisMatch * 180;
+  const totalReward = rankReward + smashBonus;
+
+  saveData.points += totalReward;
+  if (!explodedTimeout) {
+    saveData.questProgress.racesFinished = (saveData.questProgress.racesFinished || 0) + 1;
+    if (rank <= 3) saveData.questProgress.top3Count = (saveData.questProgress.top3Count || 0) + 1;
+    if (rank === 1) saveData.questProgress.wins = (saveData.questProgress.wins || 0) + 1;
+  }
+  persistSave();
+
+  document.getElementById('resIcon').textContent = explodedTimeout ? '💥' : (rank === 1 ? '🏆' : rank <= 3 ? '🥈' : '🏁');
+  document.getElementById('resTitle').textContent = explodedTimeout ? '시간 초과 폭발!' : (rank === 1 ? '우승! 챔피언!' : '레이스 완주!');
+  document.getElementById('resSub').textContent = explodedTimeout ? '1등 골인 후 2분 안에 들어오지 못해 차량이 폭발했습니다.' : `${playerCar.data.name} 차량으로 멋지게 완주했습니다!`;
+  document.getElementById('resRank').textContent = `${rank}위 / ${cars.length}대`;
+  document.getElementById('resRawTime').textContent = formatTime(rawTime);
+  document.getElementById('resPenalty').textContent = `+${penalty.toFixed(1)}s`;
+  document.getElementById('resFinalTime').textContent = formatTime(finalTime);
+  document.getElementById('resReward').textContent = `+${totalReward.toLocaleString()} PT`;
+  document.getElementById('screenResults').classList.remove('hidden');
+}
+
+function resolveCollisions(dt) {
+  for (let i = 0; i < cars.length; i++) {
+    const a = cars[i];
+    if (a.exploded) continue;
+
+    // Car-to-car collisions
+    for (let j = i + 1; j < cars.length; j++) {
+      const b = cars[j];
+      if (b.exploded) continue;
+      const dx = a.mesh.position.x - b.mesh.position.x;
+      const dz = a.mesh.position.z - b.mesh.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < 9.6 && d2 > 0.0001) {
+        const d = Math.sqrt(d2);
+        const nx = dx / d, nz = dz / d;
+        const overlap = (3.1 - d) * 0.5;
+        const aProtected = a.isPlayer && defenseTimer > 0;
+        const bProtected = b.isPlayer && defenseTimer > 0;
+
+        a.mesh.position.x += nx * (aProtected ? overlap * 0.35 : overlap);
+        a.mesh.position.z += nz * (aProtected ? overlap * 0.35 : overlap);
+        b.mesh.position.x -= nx * (bProtected ? overlap * 0.35 : overlap);
+        b.mesh.position.z -= nz * (bProtected ? overlap * 0.35 : overlap);
+
+        const relSpd = Math.abs(a.speed - b.speed) + 8;
+        if (relSpd > 14 && (a.isPlayer || b.isPlayer)) {
+          playCrashSound(relSpd / 20);
+          applyCarDamage(a, relSpd * 0.35, new THREE.Vector3(nx * 10, 4, nz * 10), b.isPlayer);
+          applyCarDamage(b, relSpd * 0.35, new THREE.Vector3(-nx * 10, 4, -nz * 10), a.isPlayer);
+        }
+        if (!aProtected) a.speed *= 0.88;
+        if (!bProtected) b.speed *= 0.88;
+      }
+    }
+
+    // Obstacles (Ramps & Walls)
+    for (let k = 0; k < obstacles.length; k++) {
+      const ob = obstacles[k];
+      if (Math.abs(a.mesh.position.x - ob.x) < ob.rx + 1.2 && Math.abs(a.mesh.position.z - ob.z) < ob.rz + 1.2) {
+        if (ob.type === 'ramp') {
+          if (a.mesh.position.y < 1 && Math.abs(a.speed) > 15) {
+            a.vy = Math.min(20, Math.abs(a.speed) * 0.36);
+            if (a === playerCar && !saveData.questProgress.freeJumps) {
+              saveData.questProgress.freeJumps = 1;
+              persistSave();
+            }
+          }
+        } else {
+          const aProtected = a.isPlayer && defenseTimer > 0;
+          if (Math.abs(a.speed) > 12 && a.isPlayer && !aProtected) {
+            playCrashSound(Math.abs(a.speed) / 18);
+            applyCarDamage(a, Math.abs(a.speed) * 0.55, new THREE.Vector3(0, 6, 0), false);
+          }
+          a.speed = aProtected ? a.speed * 0.5 : -a.speed * 0.35;
+          a.mesh.position.x += (a.mesh.position.x > ob.x ? 1.5 : -1.5);
+          a.mesh.position.z += (a.mesh.position.z > ob.z ? 1.5 : -1.5);
+        }
+      }
+    }
+  }
+}
+
+function updateDebrisAndParticles(dt) {
+  for (let i = debrisList.length - 1; i >= 0; i--) {
+    const d = debrisList[i];
+    d.life -= dt;
+    d.mesh.position.addScaledVector(d.vel, dt);
+    d.vel.y -= 24 * dt;
+    if (d.mesh.position.y < 0.25) {
+      d.mesh.position.y = 0.25;
+      d.vel.y *= -0.45;
+      d.vel.x *= 0.78;
+      d.vel.z *= 0.78;
+    }
+    d.mesh.rotation.x += d.angVel.x * dt;
+    d.mesh.rotation.y += d.angVel.y * dt;
+    d.mesh.rotation.z += d.angVel.z * dt;
+    if (d.life <= 0) {
+      scene.remove(d.mesh);
+      debrisList.splice(i, 1);
+    }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    p.mesh.position.addScaledVector(p.vel, dt);
+    p.vel.y -= 20 * dt;
+    p.mesh.scale.setScalar(Math.max(0.01, p.life));
+    if (p.life <= 0) {
+      scene.remove(p.mesh);
+      particles.splice(i, 1);
+    }
+  }
+}
+
+function updateLightsAndBlinkers(now) {
+  const blinkOn = Math.floor(now / 360) % 2 === 0;
+  cars.forEach(c => {
+    const on = c.lightsOn || (!c.isPlayer && Math.sin(dayTime) < 0.1);
+    c.lights.hlMat.color.setHex(on ? 0xfef9c3 : 0x475569);
+    c.lights.tlMat.color.setHex(on ? 0xff1e1e : 0x7f1d1d);
+    c.lights.coneL.visible = on && c.isPlayer;
+    c.lights.coneR.visible = on && c.isPlayer;
+    c.lights.blLMat.color.setHex(c.blinkLeft && blinkOn ? 0xf59e0b : 0x451a03);
+    c.lights.blRMat.color.setHex(c.blinkRight && blinkOn ? 0xf59e0b : 0x451a03);
+  });
+}
+
+function updateDayNight(dt) {
+  dayTime += dt * 0.038; // Smooth continuous day/night cycle
+  const sunH = Math.sin(dayTime);
+  const daylight = THREE.MathUtils.clamp((sunH + 0.25) / 1.25, 0.08, 1);
+
+  dirLight.intensity = 0.2 + daylight * 0.95;
+  ambLight.intensity = 0.18 + daylight * 0.45;
+  dirLight.position.set(Math.cos(dayTime) * 140, Math.max(20, sunH * 150), 70);
+
+  const skyCol = new THREE.Color().setHSL(0.58, 0.55, 0.06 + daylight * 0.48);
+  if (currentWeather.id === 'storm') skyCol.multiplyScalar(0.45);
+  scene.background.copy(skyCol);
+  scene.fog.color.copy(skyCol);
+
+  const todEl = document.getElementById('hudTimeOfDay');
+  if (todEl) todEl.textContent = sunH > 0.2 ? '☀️ 낮' : (sunH > -0.15 ? '🌅 노을' : '🌙 밤');
+}
+
+function updateCamera(cam, car, dt, isSplit) {
+  if (!car) return;
+  const rot = car.mesh.rotation.y + (!isSplit && cameraMode === 0 ? camYawOffset : 0);
+  const sin = Math.sin(rot), cos = Math.cos(rot);
+
+  if (!isSplit && cameraMode === 2) {
+    // 1st-Person Interior Cockpit Camera
+    cam.position.set(
+      car.mesh.position.x - Math.sin(car.mesh.rotation.y) * 0.2,
+      car.mesh.position.y + 1.28,
+      car.mesh.position.z - Math.cos(car.mesh.rotation.y) * 0.2
+    );
+    cam.lookAt(
+      car.mesh.position.x - Math.sin(car.mesh.rotation.y) * 24,
+      car.mesh.position.y + 1.1,
+      car.mesh.position.z - Math.cos(car.mesh.rotation.y) * 24
+    );
+  } else if (!isSplit && cameraMode === 1) {
+    // Hood Camera
+    cam.position.set(
+      car.mesh.position.x - Math.sin(car.mesh.rotation.y) * 1.1,
+      car.mesh.position.y + 1.45,
+      car.mesh.position.z - Math.cos(car.mesh.rotation.y) * 1.1
+    );
+    cam.lookAt(
+      car.mesh.position.x - Math.sin(car.mesh.rotation.y) * 28,
+      car.mesh.position.y + 1.0,
+      car.mesh.position.z - Math.cos(car.mesh.rotation.y) * 28
+    );
+  } else {
+    // 3rd-Person Chase Camera
+    const dist = 10.5;
+    const height = 4.6 + (!isSplit ? camPitchOffset * 8 : 0);
+    const desired = new THREE.Vector3(
+      car.mesh.position.x + sin * dist,
+      car.mesh.position.y + height,
+      car.mesh.position.z + cos * dist
+    );
+    cam.position.lerp(desired, Math.min(1, dt * 8));
+    cam.lookAt(
+      car.mesh.position.x - sin * 6,
+      car.mesh.position.y + 1.2,
+      car.mesh.position.z - cos * 6
+    );
+  }
+}
+
+function updateHUD() {
+  if (!playerCar) return;
+  const kmh = Math.round(Math.abs(playerCar.speed) * 3.4);
+  if (kmh >= 250 && !saveData.questProgress.hit250) {
+    saveData.questProgress.hit250 = 1;
+    persistSave();
+  }
+
+  document.getElementById('hudSpeed').textContent = kmh;
+  document.getElementById('hudGear').textContent = playerCar.speed < -1 ? 'R' : playerCar.gear;
+  document.getElementById('hudGearMode').textContent = saveData.settings.transmission;
+  document.getElementById('hudRpmBar').style.width = `${Math.min(100, (playerCar.rpm / 8500) * 100)}%`;
+  document.getElementById('hudTime').textContent = formatTime(raceElapsed);
+  document.getElementById('hudPenalty').textContent = `+${playerCar.offTrackSec.toFixed(1)}s`;
+
+  if (currentMode === 'race' || currentMode === 'split2p') {
+    const r1 = getRankOf(playerCar);
+    document.getElementById('hudRank').textContent = r1;
+    document.getElementById('hudLap').textContent = Math.min(totalLaps, playerCar.lap);
+    if (currentMode === 'split2p' && player2Car) {
+      document.getElementById('p1SplitSpeed').textContent = kmh;
+      document.getElementById('p1SplitRank').textContent = r1;
+      document.getElementById('p2SplitSpeed').textContent = Math.round(Math.abs(player2Car.speed) * 3.4);
+      document.getElementById('p2SplitRank').textContent = getRankOf(player2Car);
+    }
+  }
+
+  // BeamNG Part Integrity HUD
+  const setPart = (id, ok) => {
+    const el = document.getElementById(id);
+    el.className = `px-1.5 py-0.5 rounded ${ok ? 'bg-emerald-500/30 text-emerald-300' : 'bg-red-500/40 text-red-300 line-through'}`;
+  };
+  setPart('partRoof', !playerCar.detached.roof);
+  setPart('partEngine', !playerCar.detached.engineBlock);
+  setPart('partDoors', !(playerCar.detached.leftDoor && playerCar.detached.rightDoor));
+  setPart('partWing', !playerCar.detached.rearWing);
+
+  let wheelsOk = 4;
+  ['wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'].forEach(w => { if (playerCar.detached[w]) wheelsOk--; });
+  const wEl = document.getElementById('partWheels');
+  wEl.textContent = `타이어 ${wheelsOk}/4`;
+  wEl.className = `px-1.5 py-0.5 rounded col-span-2 ${wheelsOk === 4 ? 'bg-emerald-500/30 text-emerald-300' : 'bg-orange-500/40 text-orange-300'}`;
+
+  // Light & Blinker icons
+  document.getElementById('hudLightIcon').className = playerCar.lightsOn ? 'text-yellow-300 drop-shadow' : 'text-slate-600';
+  document.getElementById('hudLeftBlink').className = playerCar.blinkLeft ? 'blinker-on font-black' : 'text-slate-600 font-black';
+  document.getElementById('hudRightBlink').className = playerCar.blinkRight ? 'blinker-on font-black' : 'text-slate-600 font-black';
+
+  updateMinimap();
+}
+
+function updateMinimap() {
+  const cv = document.getElementById('minimapCanvas');
+  const ctx = cv.getContext('2d');
+  const w = cv.width, h = cv.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const spanX = Math.max(1, mapBounds.maxX - mapBounds.minX);
+  const spanZ = Math.max(1, mapBounds.maxZ - mapBounds.minZ);
+  const mapX = x => ((x - mapBounds.minX) / spanX) * (w - 14) + 7;
+  const mapY = z => ((z - mapBounds.minZ) / spanZ) * (h - 14) + 7;
+
+  // Track polyline
+  if (trackPoints.length > 0) {
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    trackPoints.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(mapX(p.x), mapY(p.z));
+      else ctx.lineTo(mapX(p.x), mapY(p.z));
+    });
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  // Cars dots
+  cars.forEach(c => {
+    if (c.exploded) return;
+    ctx.fillStyle = c === playerCar ? '#22d3ee' : (c === player2Car ? '#f97316' : '#ef4444');
+    const r = c.isPlayer ? 3.5 : 2;
+    ctx.beginPath();
+    ctx.arc(mapX(c.mesh.position.x), mapY(c.mesh.position.z), r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+// ============================================================================
+// 11. MAIN ANIMATION LOOP
+// ============================================================================
+let prevFrameTime = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - prevFrameTime) / 1000 || 0.016);
+  prevFrameTime = now;
+
+  if (!isGameRunning) {
+    // Smooth orbital showcase in lobby background
+    const t = now * 0.00025;
+    camera.position.set(Math.cos(t) * 140, 55, Math.sin(t) * 140);
+    camera.lookAt(0, 0, 0);
+    renderer.render(scene, camera);
+    return;
+  }
+
+  if (isPaused) return;
+
+  raceElapsed += dt;
+
+  // 10-Second Auto Defense Mode Countdown & Shield Pulse
+  if (defenseTimer > 0) {
+    defenseTimer = Math.max(0, defenseTimer - dt);
+    document.getElementById('hudDefenseSec').textContent = `${Math.ceil(defenseTimer)}s`;
+    const pulse = 0.16 + Math.sin(now * 0.008) * 0.08;
+    if (playerCar && playerCar.shieldMesh) {
+      playerCar.shieldMesh.visible = true;
+      playerCar.shieldMesh.material.opacity = pulse;
+    }
+    if (player2Car && player2Car.shieldMesh) {
+      player2Car.shieldMesh.visible = true;
+      player2Car.shieldMesh.material.opacity = pulse;
+    }
+    if (defenseTimer <= 0 && !defenseEndedNotified) {
+      defenseEndedNotified = true;
+      document.getElementById('hudDefenseBadge').classList.add('hidden');
+      if (playerCar && playerCar.shieldMesh) playerCar.shieldMesh.visible = false;
+      if (player2Car && player2Car.shieldMesh) player2Car.shieldMesh.visible = false;
+      showToast('🛡️ 방어모드 종료! 이제 충돌 시 파손됩니다.', 'bg-slate-900/85 border-cyan-400', true);
+    }
+  }
+
+  // 2-Minute Explosion Timer after 1st place finishes
+  if (firstFinishTriggered && !raceEnded) {
+    explosionCountdown = Math.max(0, explosionCountdown - dt);
+    const m = Math.floor(explosionCountdown / 60);
+    const s = Math.floor(explosionCountdown % 60);
+    document.getElementById('hudExplosionSec').textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    if (explosionCountdown <= 0) {
+      cars.forEach(c => { if (!c.finished && !c.exploded) explodeCar(c); });
+      if (playerCar && !playerCar.finished) {
+        setTimeout(() => finishRaceForPlayer(true), 1200);
+      }
+    }
+  }
+
+  // Update Player(s) & AI
+  if (currentMode === 'split2p') {
+    updatePlayerCar(playerCar, dt, 'wasd');
+    updatePlayerCar(player2Car, dt, 'arrows');
+  } else {
+    updatePlayerCar(playerCar, dt, 'single');
+  }
+
+  for (let i = 0; i < cars.length; i++) {
+    if (!cars[i].isPlayer) updateAICar(cars[i], dt);
+    if ((currentMode === 'race' || currentMode === 'split2p') && cars[i].isPlayer) {
+      checkTrackProgressAndOffTrack(cars[i], dt);
+    }
+  }
+
+  resolveCollisions(dt);
+  updateDebrisAndParticles(dt);
+  updateLightsAndBlinkers(now);
+  updateDayNight(dt);
+  updateRain(dt);
+  updateHUD();
+
+  if (playerCar && !raceEnded) {
+    updateEngineSound(Math.abs(playerCar.speed) * 3.4, true);
+  }
+
+  // Render (Single or 2P Split Screen)
+  if (currentMode === 'split2p' && player2Car) {
+    const w = window.innerWidth, h = window.innerHeight;
+    const hw = Math.floor(w / 2);
+    renderer.setScissorTest(true);
+
+    updateCamera(camera, playerCar, dt, true);
+    renderer.setViewport(0, 0, hw, h);
+    renderer.setScissor(0, 0, hw, h);
+    renderer.render(scene, camera);
+
+    updateCamera(camera2, player2Car, dt, true);
+    renderer.setViewport(hw, 0, w - hw, h);
+    renderer.setScissor(hw, 0, w - hw, h);
+    renderer.render(scene, camera2);
+
+    renderer.setScissorTest(false);
+  } else {
+    updateCamera(camera, playerCar, dt, false);
+    renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+    renderer.render(scene, camera);
+  }
+}
+
+// ============================================================================
+// 12. BOOTSTRAP ON WINDOW LOAD
+// ============================================================================
+window.onload = function () {
+  try {
+    loadSave();
+    initThree();
+    bindControls();
+
+    const nickInput = document.getElementById('inputNickname');
+    if (saveData.nickname) nickInput.value = saveData.nickname;
+
+    document.getElementById('btnStartGame').addEventListener('click', () => {
+      initAudio();
+      const nick = nickInput.value.trim() || '스피드레이서';
+      saveData.nickname = nick;
+      persistSave();
+      playBeep(780, 0.08);
+      showLobby();
+    });
+
+    nickInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') document.getElementById('btnStartGame').click();
+    });
+
+    prevFrameTime = performance.now();
+    requestAnimationFrame(animate);
+  } catch (err) {
+    console.error('Initialization error:', err);
+  }
+};
+</script>
+</body>
+</html>
